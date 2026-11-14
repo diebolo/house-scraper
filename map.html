@@ -39,6 +39,10 @@
   .pin.taken { background: #888; }
   .pin.option { background: #e8890c; }
   .pin.reacted { background: #2b8a3e; }
+  .pin.outside { opacity: .55; }
+  .handle { width: 14px; height: 14px; background: #fff; border: 2px solid #1c7ed6; border-radius: 3px;
+            box-shadow: 0 1px 3px rgba(0,0,0,.4); cursor: move; }
+  button.on { background: #1c7ed6; color: #fff; border: 1px solid #1c7ed6; }
   .pin.isnew { box-shadow: 0 0 0 3px #fcc419, 0 1px 3px rgba(0,0,0,.4); }
   .badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 3px;
            vertical-align: middle; margin-left: 4px; }
@@ -64,6 +68,8 @@
         <option value="-surface">Sort: m² ↓</option>
       </select>
       <button id="refresh">↻ Re-scrape</button>
+      <button id="editBox" title="Drag the corners of the blue box to change it">✎ Edit box</button>
+      <button id="resetBox" style="display:none">Reset box</button>
     </div>
     <div class="filters">
       <label><input type="checkbox" id="hideReacted"> Hide reacted</label>
@@ -81,6 +87,10 @@ L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '&copy; OpenStreetMap'
 }).addTo(map);
 let layer = L.layerGroup().addTo(map), data = [], markers = {}, boxLayer = null, firstLoad = true;
+let bbox = null, defaultBbox = null, editing = false, handles = L.layerGroup().addTo(map), lastPayload = null;
+// [min_lng, min_lat, max_lng, max_lat]
+const inBox = l => !!bbox && l.lat != null && l.lng != null &&
+  l.lat >= bbox[1] && l.lat <= bbox[3] && l.lng >= bbox[0] && l.lng <= bbox[2];
 
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 const euro = n => '€' + Number(n).toLocaleString('nl-NL');
@@ -89,7 +99,7 @@ const STATUS = { available: 'Beschikbaar', option: 'Onder optie (reageren kan no
 const stat = l => STATUS[l.status] || l.status || '';
 const cls = l => l.status === 'rentinuse' ? 'taken' : l.status === 'option' ? 'option' : '';
 
-const pinCls = l => [l.reactedAt ? 'reacted' : cls(l), l.isNew ? 'isnew' : ''].join(' ');
+const pinCls = l => [l.reactedAt ? 'reacted' : cls(l), l.isNew ? 'isnew' : '', inBox(l) ? '' : 'outside'].join(' ');
 const badges = l => (l.isNew ? '<span class="badge new">NEW</span>' : '') +
                     (l.reactedAt ? '<span class="badge done">✓ REACTED</span>' : '');
 const seen = l => 'first seen ' + new Date(l.firstSeen.replace(' ', 'T')).toLocaleDateString('nl-NL') +
@@ -134,9 +144,11 @@ function render() {
     if (l.lat != null && l.lng != null) {
       const icon = L.divIcon({ className: '', html: `<div class="pin ${pinCls(l)}">${euro(l.price)}</div>`,
                                iconSize: [52, 18], iconAnchor: [26, 9] });
-      markers[l.woningId] = L.marker([l.lat, l.lng], { icon }).bindPopup(popup(l)).addTo(layer);
+      markers[l.woningId] = L.marker([l.lat, l.lng], { icon, zIndexOffset: inBox(l) ? 1000 : 0 })
+        .bindPopup(popup(l)).addTo(layer);
       bounds.push([l.lat, l.lng]);
     }
+    if (!inBox(l)) return;  // outside the box: map only, not in the list
     const div = document.createElement('div');
     div.className = 'item' + (l.reactedAt ? ' reacted' : '');
     div.innerHTML = `<img src="${esc(l.image || '')}" loading="lazy" alt="">
@@ -156,20 +168,65 @@ function render() {
   });
   if (firstLoad && boxLayer) map.fitBounds(boxLayer.getBounds(), { padding: [20, 20] });
   firstLoad = false;
+  updateMeta();
 }
+
+function updateMeta() {
+  const j = lastPayload; if (!j) return;
+  const inside = data.filter(inBox), nOut = data.length - inside.length;
+  const nNew = inside.filter(l => l.isNew).length, nReacted = inside.filter(l => l.reactedAt).length;
+  document.getElementById('meta').textContent =
+    `${inside.length} listings · ${nNew} new (last ${j.newHours}h) · ${nReacted} reacted · ` +
+    `${nOut} outside box (map only) · scraped ${j.scrapedAt}`;
+}
+
+// ---- adjustable box ----
+const boxLatLngs = b => [[b[1], b[0]], [b[3], b[2]]];
+function drawBox() {
+  if (!bbox) return;
+  if (!boxLayer) boxLayer = L.rectangle(boxLatLngs(bbox),
+    { color: '#1c7ed6', weight: 2, dashArray: '6 4', fill: false, interactive: false }).addTo(map);
+  else boxLayer.setBounds(boxLatLngs(bbox));
+  handles.clearLayers();
+  if (!editing) return;
+  const icon = L.divIcon({ className: '', html: '<div class="handle"></div>', iconSize: [14, 14], iconAnchor: [7, 7] });
+  // corners: [lngIndex, latIndex] into bbox
+  [[0, 1], [2, 1], [2, 3], [0, 3]].forEach(([xi, yi]) => {
+    const h = L.marker([bbox[yi], bbox[xi]], { icon, draggable: true, zIndexOffset: 2000 }).addTo(handles);
+    h.on('drag', e => {
+      const { lat, lng } = e.target.getLatLng();
+      bbox[xi] = lng; bbox[yi] = lat;
+      boxLayer.setBounds(boxLatLngs(bbox));
+    });
+    h.on('dragend', () => {
+      // normalise in case a corner was dragged past the opposite one
+      bbox = [Math.min(bbox[0], bbox[2]), Math.min(bbox[1], bbox[3]), Math.max(bbox[0], bbox[2]), Math.max(bbox[1], bbox[3])];
+      drawBox(); render(); saveBox(bbox);
+    });
+  });
+}
+async function saveBox(b) {
+  const r = await fetch('api/bbox', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                      body: JSON.stringify({ bbox: b }) });
+  const j = await r.json();
+  if (!j.ok) { showToast('Could not save box: ' + esc(j.error)); return; }
+  bbox = j.bbox.slice(); drawBox(); render();
+}
+document.getElementById('editBox').onclick = e => {
+  editing = !editing;
+  e.target.classList.toggle('on', editing);
+  e.target.textContent = editing ? '✓ Done' : '✎ Edit box';
+  document.getElementById('resetBox').style.display = editing ? '' : 'none';
+  drawBox();
+};
+document.getElementById('resetBox').onclick = () => saveBox(null);
 
 async function load() {
   const r = await fetch('listings.json?t=' + Date.now());
   const j = await r.json();
-  data = j.listings;
-  if (!boxLayer && j.bbox) {
-    const [minLng, minLat, maxLng, maxLat] = j.bbox;
-    boxLayer = L.rectangle([[minLat, minLng], [maxLat, maxLng]],
-      { color: '#1c7ed6', weight: 2, dashArray: '6 4', fill: false, interactive: false }).addTo(map);
-  }
-  const nNew = data.filter(l => l.isNew).length, nReacted = data.filter(l => l.reactedAt).length;
-  document.getElementById('meta').textContent =
-    `${data.length} listings · ${nNew} new (last ${j.newHours}h) · ${nReacted} reacted · scraped ${j.scrapedAt}`;
+  data = j.listings; lastPayload = j; defaultBbox = j.defaultBbox;
+  // don't overwrite the box while the user is dragging its corners
+  if (!editing || !bbox) { bbox = j.bbox.slice(); drawBox(); }
   // keep an open popup open across re-renders
   const open = Object.entries(markers).find(([, m]) => m.isPopupOpen())?.[0];
   render();

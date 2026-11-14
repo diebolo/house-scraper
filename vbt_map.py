@@ -5,7 +5,8 @@ and show them on a map.
 
 Filters:
   Plaats: Amsterdam, +0 km | Huurprijs: 1500 - 2000 | Kamers: 3+ | Type: Appartement
-  + only listings inside BBOX (lng/lat box, applied locally)
+  + BBOX (lng/lat box, applied locally): listings outside it are stored and shown
+    on the map (faded), but left out of the side list and the CSV
 
 Database (listings.db) keeps every listing ever seen:
   first_seen / last_seen  -> what is new, what disappeared
@@ -40,13 +41,14 @@ OUT_CSV = os.path.join(HERE, "listings.csv")
 FILTER = {
     "city": "Amsterdam",
     "radius": 0,
-    "priceRental": {"min": 1500, "max": 2000},
+    "priceRental": {"min": 1000, "max": 2000},
     "rooms": [3, 4, 5, 6, 7],  # "7" means 7 or more on the site
     "typeCategory": "apartment",
 }
 MIN_ROOMS = 3
-# Bounding box: min_lng, min_lat, max_lng, max_lat
-BBOX = (4.824028, 52.330933, 4.889259, 52.402209)
+# Default bounding box: min_lng, min_lat, max_lng, max_lat
+# (can be changed in the map UI; the adjusted box is stored in listings.db)
+BBOX = (4.814072, 52.330933, 4.889259, 52.402209)
 NEW_HOURS = 48      # a listing counts as "new" for this long after it first appeared
 PAGE_SIZE = 12      # same page size as the website uses
 
@@ -87,6 +89,10 @@ def init_db():
             baseline        INTEGER NOT NULL DEFAULT 0,  -- found by the very first scrape (never "new")
             reacted_at      TEXT
         );
+        CREATE TABLE IF NOT EXISTS settings (
+            key   TEXT PRIMARY KEY,
+            value TEXT
+        );
         CREATE TABLE IF NOT EXISTS scrapes (
             id     INTEGER PRIMARY KEY AUTOINCREMENT,
             at     TEXT NOT NULL,
@@ -108,13 +114,33 @@ def post_json(url, payload):
         return json.load(r)
 
 
-def in_bbox(lat, lng):
-    min_lng, min_lat, max_lng, max_lat = BBOX
+def get_bbox():
+    with db() as con:
+        row = con.execute("SELECT value FROM settings WHERE key='bbox'").fetchone()
+    return tuple(json.loads(row["value"])) if row else BBOX
+
+
+def set_bbox(bbox):
+    """bbox = [min_lng, min_lat, max_lng, max_lat], or None to go back to the default."""
+    with db_lock, db() as con:
+        if bbox is None:
+            con.execute("DELETE FROM settings WHERE key='bbox'")
+            return BBOX
+        bbox = [float(x) for x in bbox]
+        if len(bbox) != 4 or not (bbox[0] < bbox[2] and bbox[1] < bbox[3]):
+            raise ValueError("bbox must be [min_lng, min_lat, max_lng, max_lat]")
+        con.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('bbox', ?)", (json.dumps(bbox),))
+        return tuple(bbox)
+
+
+def in_bbox(lat, lng, bbox):
+    min_lng, min_lat, max_lng, max_lat = bbox
     return lat is not None and lng is not None and min_lat <= lat <= max_lat and min_lng <= lng <= max_lng
 
 
 def scrape():
     listings, page, page_count, outside = {}, 1, 1, 0
+    bbox = get_bbox()
     while page <= page_count:
         data = post_json(SEARCH_API, {"limit": PAGE_SIZE, "page": page, "filter": FILTER})
         page_count = data.get("pageCount") or 1
@@ -129,9 +155,8 @@ def scrape():
                     or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
                 continue
             lng, lat = (h.get("coordinate") or [None, None])[:2]
-            if not in_bbox(lat, lng):
+            if not in_bbox(lat, lng, bbox):
                 outside += 1
-                continue
             woning_id = str(h.get("sourceId") or (h.get("source") or {}).get("id") or h.get("url"))
             addr = h.get("address", {})
             listings[woning_id] = {
@@ -151,7 +176,7 @@ def scrape():
             }
         page += 1
         time.sleep(0.5)  # be polite
-    print(f"  {len(listings)} inside the box, {outside} outside skipped")
+    print(f"  {len(listings) - outside} inside the box, {outside} outside (map only)")
     return list(listings.values())
 
 
@@ -183,13 +208,15 @@ def store(listings):
 
 
 def export_csv():
+    bbox = get_bbox()
     with db() as con:
         rows = con.execute("""SELECT address, price, rooms, surface, status, woning_id, first_seen, reacted_at,
-                              react_link, link FROM listings WHERE active=1 ORDER BY price""").fetchall()
+                              react_link, link, lat, lng FROM listings WHERE active=1 ORDER BY price""").fetchall()
+    rows = [r for r in rows if in_bbox(r["lat"], r["lng"], bbox)]
     with open(OUT_CSV, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
-        w.writerow(rows[0].keys() if rows else [])
-        w.writerows([tuple(r) for r in rows])
+        w.writerow(rows[0].keys()[:-2] if rows else [])
+        w.writerows([tuple(r)[:-2] for r in rows])
 
 
 def run_scrape():
@@ -198,6 +225,7 @@ def run_scrape():
 
 
 def listings_payload():
+    bbox = get_bbox()
     cutoff = (datetime.now() - timedelta(hours=NEW_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
     with db() as con:
         last = con.execute("SELECT at FROM scrapes ORDER BY id DESC LIMIT 1").fetchone()
@@ -212,8 +240,9 @@ def listings_payload():
             "reactLink": r["react_link"], "image": r["image"], "lat": r["lat"], "lng": r["lng"],
             "firstSeen": r["first_seen"], "reactedAt": r["reacted_at"],
             "isNew": (not r["baseline"]) and r["first_seen"] >= cutoff,
+            "inBox": in_bbox(r["lat"], r["lng"], bbox),
         })
-    return {"scrapedAt": last["at"] if last else None, "bbox": BBOX, "newHours": NEW_HOURS,
+    return {"scrapedAt": last["at"] if last else None, "bbox": bbox, "defaultBbox": BBOX, "newHours": NEW_HOURS,
             "goneReacted": gone_reacted, "listings": out}
 
 
@@ -257,8 +286,19 @@ class Handler(SimpleHTTPRequestHandler):
         return super().do_GET()
 
     def do_POST(self):
+        path = self.path.split("?")[0]
+        if path == "/api/bbox":
+            # Body: {"bbox": [min_lng, min_lat, max_lng, max_lat]} or {"bbox": null} to reset
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                bbox = set_bbox(json.loads(self.rfile.read(n) or b"{}").get("bbox"))
+                export_csv()
+                print(f"  box set to {list(bbox)}")
+                return self.send_json({"ok": True, "bbox": bbox})
+            except Exception as e:  # noqa: BLE001
+                return self.send_json({"ok": False, "error": str(e)}, 400)
         # Body: {"woningId": "34908223", "reacted": true|false}
-        if self.path.split("?")[0] != "/api/reacted":
+        if path != "/api/reacted":
             return self.send_error(404)
         try:
             n = int(self.headers.get("Content-Length") or 0)
