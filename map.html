@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>vb&amp;t Amsterdam listings</title>
+<title>Amsterdam rental listings</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
@@ -24,6 +24,9 @@
   .small { font-size: 12px; color: #666; }
   a.react { display: inline-block; margin-top: 4px; font-size: 12px; color: #fff; background: #d6336c;
             padding: 2px 8px; border-radius: 3px; text-decoration: none; }
+  button.react { margin-top: 4px; font-size: 12px; color: #fff; background: #d6336c; border: 0;
+                 padding: 2px 8px; border-radius: 3px; cursor: pointer; }
+  button.react:disabled { opacity: .6; cursor: wait; }
   a.view { font-size: 12px; margin-left: 8px; color: #555; }
   #map { flex: 1; position: relative; }
   .hint { font-size: 12px; color: #666; margin-top: 6px; }
@@ -48,6 +51,7 @@
            vertical-align: middle; margin-left: 4px; }
   .badge.new { background: #fcc419; color: #222; }
   .badge.done { background: #2b8a3e; color: #fff; }
+  .badge.src { background: #e9ecef; color: #495057; font-weight: 600; margin-left: 0; margin-right: 4px; }
   .item.reacted { opacity: .6; }
   button.mark { font-size: 11px; padding: 1px 6px; margin-left: 6px; cursor: pointer; }
   .filters { display: flex; gap: 12px; margin-top: 8px; font-size: 13px; flex-wrap: wrap; }
@@ -58,7 +62,7 @@
 <body>
 <div id="side">
   <header>
-    <h1>vb&amp;t: Amsterdam (box) · €1000–2000 · 3+ kamers · appartement</h1>
+    <h1>vb&amp;t + Van der Linden: Amsterdam (box) · €1000–2000 · 3+ kamers</h1>
     <div class="meta" id="meta">Loading…</div>
     <div class="row">
       <select id="sort">
@@ -100,6 +104,8 @@ const stat = l => STATUS[l.status] || l.status || '';
 const cls = l => l.status === 'rentinuse' ? 'taken' : l.status === 'option' ? 'option' : '';
 
 const pinCls = l => [l.reactedAt ? 'reacted' : cls(l), l.isNew ? 'isnew' : '', inBox(l) ? '' : 'outside'].join(' ');
+const SOURCE = { vbt: 'vb&amp;t', vdl: 'Van der Linden' };
+const srcBadge = l => `<span class="badge src">${SOURCE[l.source] || esc(l.source)}</span>`;
 const badges = l => (l.isNew ? '<span class="badge new">NEW</span>' : '') +
                     (l.reactedAt ? '<span class="badge done">✓ REACTED</span>' : '');
 const seen = l => 'first seen ' + new Date(l.firstSeen.replace(' ', 'T')).toLocaleDateString('nl-NL') +
@@ -107,7 +113,11 @@ const seen = l => 'first seen ' + new Date(l.firstSeen.replace(' ', 'T')).toLoca
 
 function links(l) {
   const react = l.reactLink || l.link;
-  return `<a class="react" href="${esc(react)}" target="_blank" rel="noopener">Reageer →</a>
+  // Van der Linden: the raspi reacts with your IDD account (one click, works on the phone too)
+  const btn = l.source === 'vdl' && !l.reactedAt
+    ? `<button class="react" data-vdl="${esc(l.woningId)}">Reageer (IDD) →</button>`
+    : `<a class="react" href="${esc(react)}" target="_blank" rel="noopener">Reageer →</a>`;
+  return `${btn}
     <a class="view" href="${esc(l.link)}" target="_blank" rel="noopener">Bekijk woning</a>
     <button class="mark" data-id="${esc(l.woningId)}" data-reacted="${l.reactedAt ? 0 : 1}">${l.reactedAt ? 'Unmark' : 'Mark reacted'}</button>`;
 }
@@ -117,7 +127,27 @@ async function setReacted(id, reacted) {
                                body: JSON.stringify({ woningId: id, reacted }) });
   await load();
 }
-document.addEventListener('click', e => {
+// Returns null on success, or an error message
+async function vdlReact(id) {
+  try {
+    const r = await fetch('api/vdl-react', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                                             body: JSON.stringify({ woningId: id }) });
+    const j = await r.json();
+    return j.ok ? null : j.error;
+  } catch (err) { return String(err); }
+}
+document.addEventListener('click', async e => {
+  const v = e.target.closest('button[data-vdl]');
+  if (v) {
+    e.stopPropagation();
+    const l = data.find(x => x.woningId === v.dataset.vdl);
+    document.querySelectorAll(`button[data-vdl="${v.dataset.vdl}"]`).forEach(b => { b.disabled = true; b.textContent = 'Reageren…'; });
+    const err = await vdlReact(v.dataset.vdl);
+    showToast(err ? `Van der Linden: <b>not</b> reacted to ${esc(l?.address)}:<br>${esc(err)}`
+                  : `✓ Reacted to ${esc(l?.address)} (added to your IDD account)`, err ? 15000 : 5000);
+    await load();
+    return;
+  }
   const b = e.target.closest('button.mark');
   if (b) { e.stopPropagation(); setReacted(b.dataset.id, b.dataset.reacted === '1'); }
 });
@@ -126,7 +156,7 @@ function popup(l) {
   return `${l.image ? `<img src="${esc(l.image)}">` : ''}
     <div class="addr">${esc(l.address)}${badges(l)}</div>
     <div><span class="price">${euro(l.price)}</span> p/m · ${l.rooms} kamers${l.surface ? ' · ' + l.surface + ' m²' : ''}</div>
-    <div class="small">${esc(stat(l))} ${avail(l.available)}</div>
+    <div class="small">${srcBadge(l)}${esc(stat(l))} ${avail(l.available)}</div>
     <div class="small">${seen(l)}</div>
     ${links(l)}`;
 }
@@ -154,7 +184,7 @@ function render() {
     div.innerHTML = `<img src="${esc(l.image || '')}" loading="lazy" alt="">
       <div><div class="addr">${esc(l.address)}${badges(l)}</div>
       <div><span class="price">${euro(l.price)}</span> · ${l.rooms} kamers${l.surface ? ' · ' + l.surface + ' m²' : ''}</div>
-      <div class="small">${esc(stat(l))} ${avail(l.available)}</div>
+      <div class="small">${srcBadge(l)}${esc(stat(l))} ${avail(l.available)}</div>
       <div class="small">${seen(l)}</div>
       ${links(l)}</div>`;
     div.onclick = e => {
@@ -293,13 +323,24 @@ document.addEventListener('mouseup', e => {
     showToast(inside.length ? `Selected ${inside.length}, but all are rented or already reacted.` : 'No listings in selection.');
     return;
   }
+  // Van der Linden listings are reacted to by the raspi; the rest open in tabs
+  const vdl = targets.filter(l => l.source === 'vdl'), tabs = targets.filter(l => l.source !== 'vdl');
   let blocked = 0;
-  targets.forEach(l => { if (!window.open(l.reactLink || l.link, '_blank')) blocked++; });
+  tabs.forEach(l => { if (!window.open(l.reactLink || l.link, '_blank')) blocked++; });
+  if (vdl.length) (async () => {
+    const failed = [];
+    for (const l of vdl) { const err = await vdlReact(l.woningId); if (err) failed.push(`${esc(l.address)}: ${esc(err)}`); }
+    showToast(`Van der Linden: reacted to ${vdl.length - failed.length} of ${vdl.length}` +
+              (failed.length ? '<br>Failed:<br>' + failed.join('<br>') : ''), failed.length ? 15000 : 6000);
+    load();
+  })();
+  if (!tabs.length) { showToast(`Reacting to ${vdl.length} Van der Linden listing(s) via your IDD account…`); return; }
 
-  let msg = `Opened ${targets.length - blocked} of ${targets.length} react pages`;
+  let msg = `Opened ${tabs.length - blocked} of ${tabs.length} react pages` +
+            (vdl.length ? ` (+ reacting to ${vdl.length} Van der Linden via your IDD account)` : '');
   const skipped = [rented.length && `${rented.length} rented`, reacted.length && `${reacted.length} already reacted`].filter(Boolean);
   if (skipped.length) msg += ` (skipped ${skipped.join(', ')})`;
-  msg += ':<br>' + targets.map(l => '• ' + esc(l.address)).join('<br>');
+  msg += ':<br>' + tabs.map(l => '• ' + esc(l.address)).join('<br>');
   if (blocked) msg += `<br><br><b>Your browser blocked ${blocked} pop-up(s).</b> Allow pop-ups for this site ` +
                       `(icon at the right of the address bar), then select again.`;
   showToast(msg, blocked ? 15000 : 6000);

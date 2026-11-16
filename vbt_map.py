@@ -1,10 +1,14 @@
 #!/usr/bin/env python3
 """
-Scrape vb&t Verhuurmakelaars rental listings, track them in a SQLite database,
-and show them on a map.
+Scrape rental listings from vb&t Verhuurmakelaars and Makelaardij Van der Linden,
+track them in a SQLite database, and show them on a map.
+
+Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API) and
+"vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>").
 
 Filters:
-  Plaats: Amsterdam, +0 km | Huurprijs: 1500 - 2000 | Kamers: 3+ | Type: Appartement
+  Plaats: Amsterdam | Huurprijs: 1000 - 2000 | Kamers: 3+ | Type: Appartement (vb&t only;
+  Van der Linden does not list the type, its waiting-list projects and senior homes are skipped)
   + BBOX (lng/lat box, applied locally): listings outside it are stored and shown
     on the map (faded), but left out of the side list and the CSV
 
@@ -22,18 +26,26 @@ No third-party dependencies (stdlib only).
 """
 import argparse
 import csv
+import html
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
+import urllib.parse
 import urllib.request
+from http.cookiejar import MozillaCookieJar
 from datetime import datetime, timedelta
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 BASE = "https://vbtverhuurmakelaars.nl"
 SEARCH_API = BASE + "/api/properties/search"
 REACT_URL = "https://vbth.eye-move.nl/Contact/WoningReactie.html?WoningID={}"
+VDL_BASE = "https://www.vanderlinden.nl"
+VDL_LIST = VDL_BASE + "/woning-huren/"
+VDL_SKIP_LABELS = {"Belangstellendenlijst", "Seniorenwoning"}
+SOURCES = ("vbt", "vdl")
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "listings.db")
 OUT_CSV = os.path.join(HERE, "listings.csv")
@@ -87,7 +99,8 @@ def init_db():
             last_seen       TEXT NOT NULL,
             active          INTEGER NOT NULL DEFAULT 1,  -- still on the site (in the latest scrape)
             baseline        INTEGER NOT NULL DEFAULT 0,  -- found by the very first scrape (never "new")
-            reacted_at      TEXT
+            reacted_at      TEXT,
+            source          TEXT NOT NULL DEFAULT 'vbt'
         );
         CREATE TABLE IF NOT EXISTS settings (
             key   TEXT PRIMARY KEY,
@@ -97,9 +110,15 @@ def init_db():
             id     INTEGER PRIMARY KEY AUTOINCREMENT,
             at     TEXT NOT NULL,
             found  INTEGER,
-            added  INTEGER
+            added  INTEGER,
+            source TEXT NOT NULL DEFAULT 'vbt'
         );
         """)
+        # Databases created before there were multiple sources
+        for table in ("listings", "scrapes"):
+            cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
+            if "source" not in cols:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN source TEXT NOT NULL DEFAULT 'vbt'")
 
 
 # ---------------------------------------------------------------- scraping
@@ -138,7 +157,7 @@ def in_bbox(lat, lng, bbox):
     return lat is not None and lng is not None and min_lat <= lat <= max_lat and min_lng <= lng <= max_lng
 
 
-def scrape():
+def scrape_vbt():
     listings, page, page_count, outside = {}, 1, 1, 0
     bbox = get_bbox()
     while page <= page_count:
@@ -180,10 +199,187 @@ def scrape():
     return list(listings.values())
 
 
-def store(listings):
+def get_text(url):
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (listing-map)"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return r.read().decode("utf-8", "replace")
+
+
+def _int(text):
+    m = re.search(r"\d[\d.]*", text or "")
+    return int(m.group().replace(".", "")) if m else None
+
+
+def scrape_vdl():
+    """All Van der Linden rentals are on one server-rendered page; coordinates are in the map script."""
+    page = get_text(VDL_LIST)
+    coords = {m[2]: (float(m[0]), float(m[1])) for m in re.findall(
+        r"PruneCluster\.Marker\(([\d.]+),\s*([\d.]+)\);\s*marker\.data\.id\s*=\s*(\d+);", page)}
+    bbox, listings, outside, skipped = get_bbox(), {}, 0, 0
+    for card in re.split(r'<div class="woninginfo">', page)[1:]:
+        link = re.search(r'href="(/huurwoning/[^"]+/(\d+)/)"', card)
+        if not link:
+            continue
+        label = html.unescape(re.search(r'class="fotolabel">([^<]*)', card).group(1).strip()) \
+            if 'class="fotolabel"' in card else ""
+        street = re.search(r"<strong>(.*?)</strong>", card, re.S)
+        city = re.search(r"fa-location-dot\"></i>\s*([^<]*)", card)
+        price = re.search(r'<div class="mt-2">(.*?)</div>', card, re.S)
+        price_text = html.unescape(price.group(1)) if price else ""
+        rooms = re.search(r"kiko-bedroom\"></span>\s*(\d+)", card)
+        surface = re.search(r"kiko-square-footage\"></span>\s*(\d+)", card)
+        image = re.search(r'<img src="([^"]+)"', card)
+        city = html.unescape(city.group(1).strip()) if city else ""
+        price = _int(price_text) if "-" not in price_text else None  # "€ 840 - 1.990" = project
+        rooms = int(rooms.group(1)) if rooms else 0
+        if (label in VDL_SKIP_LABELS or city.lower() != FILTER["city"].lower() or rooms < MIN_ROOMS
+                or price is None or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
+            skipped += 1
+            continue
+        lat, lng = coords.get(link.group(2), (None, None))
+        if not in_bbox(lat, lng, bbox):
+            outside += 1
+        woning_id = "vdl-" + link.group(2)
+        url = VDL_BASE + link.group(1)
+        listings[woning_id] = {
+            "woning_id": woning_id,
+            "address": f"{html.unescape(street.group(1).strip()) if street else ''}, {city}".strip(", "),
+            "price": price,
+            "service_charges": None,
+            "rooms": rooms,
+            "surface": int(surface.group(1)) if surface else None,
+            "status": "option" if label == "Onder optie" else label or None,
+            "available": None,
+            "link": url,
+            "react_link": url + "#reactieformulier",
+            "image": (VDL_BASE + image.group(1)) if image and image.group(1).startswith("/") else
+                     (image.group(1) if image else None),
+            "lat": lat,
+            "lng": lng,
+        }
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
+
+# ---------------------------------------------------------------- Van der Linden: react via the IDD account
+# Logged in, a listing's react form is one button ("Voeg deze woning toe aan mijn IDD account",
+# POST save=1). The server logs in with the credentials in vdl.conf (JSON {"username", "password"},
+# keep it chmod 600) and keeps the session cookies in vdl_cookies.txt.
+VDL_CONF = os.path.join(HERE, "vdl.conf")
+VDL_COOKIES = os.path.join(HERE, "vdl_cookies.txt")
+# Without browser-like headers vanderlinden.nl sends an http:// redirect_uri, which the login
+# server (auth.eye-move.nl) rejects with "unauthorized_client".
+VDL_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                  "Chrome/140.0.0.0 Safari/537.36",
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "nl-NL,nl;q=0.9,en;q=0.8",
+    "Upgrade-Insecure-Requests": "1",
+    "Sec-Fetch-Dest": "document",
+    "Sec-Fetch-Mode": "navigate",
+    "Sec-Fetch-Site": "same-origin",
+}
+VDL_ADD_BUTTON = re.compile(r'<button[^>]*name="save"[^>]*>\s*Voeg deze woning toe aan mijn IDD account', re.I)
+VDL_LOGGED_OUT = "Inloggen in mijn IDD account"
+vdl_lock = threading.Lock()
+_vdl_opener = None
+
+
+class VdlError(Exception):
+    pass
+
+
+def vdl_opener():
+    global _vdl_opener
+    if _vdl_opener is None:
+        jar = MozillaCookieJar(VDL_COOKIES)
+        if os.path.exists(VDL_COOKIES):
+            jar.load(ignore_discard=True, ignore_expires=True)
+        _vdl_opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        _vdl_opener.jar = jar
+    return _vdl_opener
+
+
+def vdl_request(url, data=None, referer=None):
+    """GET (or POST form data) with the session cookies; returns (final_url, html)."""
+    op = vdl_opener()
+    headers = dict(VDL_HEADERS, **({"Referer": referer} if referer else {}))
+    body = urllib.parse.urlencode(data).encode() if data is not None else None
+    if body is not None:
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    with op.open(urllib.request.Request(url, data=body, headers=headers), timeout=30) as r:
+        out = r.geturl(), r.read().decode("utf-8", "replace")
+    old = os.umask(0o077)  # cookie file is only readable by the server's user
+    try:
+        op.jar.save(ignore_discard=True, ignore_expires=True)
+    finally:
+        os.umask(old)
+    return out
+
+
+def vdl_credentials():
+    try:
+        with open(VDL_CONF, encoding="utf-8") as f:
+            conf = json.load(f)
+        return conf["username"], conf["password"]
+    except FileNotFoundError:
+        raise VdlError(f"not configured: put {{\"username\": ..., \"password\": ...}} in {VDL_CONF}") from None
+    except (ValueError, KeyError) as e:
+        raise VdlError(f"{VDL_CONF} is not valid: {e}") from None
+
+
+def vdl_login(referer):
+    username, password = vdl_credentials()
+    url, page = vdl_request(VDL_BASE + "/auth/connect/", referer=referer)
+    if "auth.eye-move.nl" not in url:
+        return  # the login server still knew us and sent us straight back
+    form = re.search(r'<form action="" method="post">(.*?)</form>', page, re.S)
+    if not form:
+        raise VdlError(f"login page not recognised ({url})")
+    fields = dict(re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form.group(1)))
+    fields = {k: html.unescape(v) for k, v in fields.items()}
+    fields.update({"InputModel.Username": username, "InputModel.Password": password})
+    url, page = vdl_request(url, data=fields, referer=url)
+    if "auth.eye-move.nl" in url:
+        err = re.search(r'class="[^"]*(?:validation-summary-errors|text-danger)[^"]*"[^>]*>(.*?)</', page, re.S)
+        msg = html.unescape(re.sub(r"<[^>]+>", "", err.group(1))).strip() if err else ""
+        raise VdlError("login failed" + (f": {msg}" if msg else " (check username/password in vdl.conf)"))
+    print("  logged in to Van der Linden (IDD account)")
+
+
+def vdl_react(woning_id):
+    """Add a Van der Linden listing to the IDD account. Returns a short message; raises VdlError."""
+    with db() as con:
+        row = con.execute("SELECT link FROM listings WHERE woning_id=? AND source='vdl'", (woning_id,)).fetchone()
+    if not row:
+        raise VdlError(f"unknown Van der Linden listing {woning_id}")
+    url = row["link"]
+    with vdl_lock:
+        _, page = vdl_request(url)
+        if VDL_LOGGED_OUT in page:
+            vdl_login(url)
+            _, page = vdl_request(url)
+            if VDL_LOGGED_OUT in page:
+                raise VdlError("still not logged in after logging in")
+        if not VDL_ADD_BUTTON.search(page):
+            return "already in your IDD account (no add button)"
+        _, page = vdl_request(url, data={"save": "1"}, referer=url)
+        if VDL_LOGGED_OUT in page:
+            raise VdlError("logged out while reacting")
+        if VDL_ADD_BUTTON.search(page):
+            raise VdlError("the add button is still there after submitting; check the listing page")
+        return "added to your IDD account"
+
+
+SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden.nl", scrape_vdl)}
+
+
+def store(source, listings):
     ts = now()
     with db_lock, db() as con:
-        first_run = con.execute("SELECT COUNT(*) FROM scrapes").fetchone()[0] == 0
+        # The first scrape of a source is the baseline: those listings are never "new"
+        first_run = con.execute("SELECT COUNT(*) FROM scrapes WHERE source=?", (source,)).fetchone()[0] == 0
         known = {r[0] for r in con.execute("SELECT woning_id FROM listings")}
         added = 0
         for l in listings:
@@ -191,26 +387,27 @@ def store(listings):
                 con.execute("""UPDATE listings SET address=:address, price=:price, service_charges=:service_charges,
                                rooms=:rooms, surface=:surface, status=:status, available=:available, link=:link,
                                react_link=:react_link, image=:image, lat=:lat, lng=:lng,
-                               last_seen=:ts, active=1 WHERE woning_id=:woning_id""", {**l, "ts": ts})
+                               last_seen=:ts, active=1, source=:source WHERE woning_id=:woning_id""",
+                            {**l, "ts": ts, "source": source})
             else:
                 added += 1
                 con.execute("""INSERT INTO listings (woning_id, address, price, service_charges, rooms, surface,
                                status, available, link, react_link, image, lat, lng, first_seen, last_seen,
-                               active, baseline)
+                               active, baseline, source)
                                VALUES (:woning_id, :address, :price, :service_charges, :rooms, :surface, :status,
-                               :available, :link, :react_link, :image, :lat, :lng, :ts, :ts, 1, :baseline)""",
-                            {**l, "ts": ts, "baseline": 1 if first_run else 0})
-        # Anything not returned this time is gone from the site (or no longer matches the filters)
-        con.execute("UPDATE listings SET active=0 WHERE last_seen <> ?", (ts,))
-        con.execute("INSERT INTO scrapes (at, found, added) VALUES (?, ?, ?)", (ts, len(listings), added))
-    print(f"Stored {len(listings)} listings ({added} new) in {DB_PATH}")
-    export_csv()
+                               :available, :link, :react_link, :image, :lat, :lng, :ts, :ts, 1, :baseline, :source)""",
+                            {**l, "ts": ts, "baseline": 1 if first_run else 0, "source": source})
+        # Anything from this source not returned this time is gone from the site (or no longer matches the filters)
+        con.execute("UPDATE listings SET active=0 WHERE source=? AND last_seen <> ?", (source, ts))
+        con.execute("INSERT INTO scrapes (at, found, added, source) VALUES (?, ?, ?, ?)",
+                    (ts, len(listings), added, source))
+    print(f"Stored {len(listings)} {source} listings ({added} new) in {DB_PATH}")
 
 
 def export_csv():
     bbox = get_bbox()
     with db() as con:
-        rows = con.execute("""SELECT address, price, rooms, surface, status, woning_id, first_seen, reacted_at,
+        rows = con.execute("""SELECT source, address, price, rooms, surface, status, woning_id, first_seen, reacted_at,
                               react_link, link, lat, lng FROM listings WHERE active=1 ORDER BY price""").fetchall()
     rows = [r for r in rows if in_bbox(r["lat"], r["lng"], bbox)]
     with open(OUT_CSV, "w", newline="", encoding="utf-8") as f:
@@ -220,8 +417,18 @@ def export_csv():
 
 
 def run_scrape():
-    print("Scraping vbtverhuurmakelaars.nl ...")
-    store(scrape())
+    """Scrape every source; one failing source does not stop (or wipe) the others."""
+    errors = []
+    for source, (name, scraper) in SCRAPERS.items():
+        print(f"Scraping {name} ...")
+        try:
+            store(source, scraper())
+        except Exception as e:  # noqa: BLE001
+            print(f"  FAILED: {e}")
+            errors.append(f"{name}: {e}")
+    export_csv()
+    if errors:
+        raise RuntimeError("; ".join(errors))
 
 
 def listings_payload():
@@ -238,7 +445,7 @@ def listings_payload():
             "serviceCharges": r["service_charges"], "rooms": r["rooms"], "surface": r["surface"],
             "status": r["status"], "available": r["available"], "link": r["link"],
             "reactLink": r["react_link"], "image": r["image"], "lat": r["lat"], "lng": r["lng"],
-            "firstSeen": r["first_seen"], "reactedAt": r["reacted_at"],
+            "firstSeen": r["first_seen"], "reactedAt": r["reacted_at"], "source": r["source"],
             "isNew": (not r["baseline"]) and r["first_seen"] >= cutoff,
             "inBox": in_bbox(r["lat"], r["lng"], bbox),
         })
@@ -297,6 +504,22 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": True, "bbox": bbox})
             except Exception as e:  # noqa: BLE001
                 return self.send_json({"ok": False, "error": str(e)}, 400)
+        if path == "/api/vdl-react":
+            # Body: {"woningId": "vdl-2647"}: add it to the IDD account, then mark it reacted
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                woning_id = str(json.loads(self.rfile.read(n) or b"{}")["woningId"])
+                msg = vdl_react(woning_id)
+                set_reacted(woning_id, True)
+                export_csv()
+                print(f"  vdl react {woning_id}: {msg}")
+                return self.send_json({"ok": True, "message": msg})
+            except VdlError as e:
+                print(f"  vdl react failed: {e}")
+                return self.send_json({"ok": False, "error": str(e)}, 502)
+            except Exception as e:  # noqa: BLE001
+                print(f"  vdl react failed: {e!r}")
+                return self.send_json({"ok": False, "error": repr(e)}, 500)
         # Body: {"woningId": "34908223", "reacted": true|false}
         if path != "/api/reacted":
             return self.send_error(404)
@@ -322,7 +545,10 @@ def main():
     ap.add_argument("--no-serve", action="store_true")
     args = ap.parse_args()
     init_db()
-    run_scrape()
+    try:
+        run_scrape()
+    except RuntimeError as e:
+        print(f"Scrape incomplete: {e}")
     if args.no_serve:
         return
     srv = ThreadingHTTPServer((args.host, args.port), Handler)

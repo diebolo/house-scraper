@@ -1,2 +1,4 @@
 .venv/
 __pycache__/
+vdl.conf
+vdl_cookies.txt
