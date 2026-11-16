@@ -31,6 +31,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import threading
 import time
 import urllib.parse
@@ -381,7 +382,7 @@ def store(source, listings):
         # The first scrape of a source is the baseline: those listings are never "new"
         first_run = con.execute("SELECT COUNT(*) FROM scrapes WHERE source=?", (source,)).fetchone()[0] == 0
         known = {r[0] for r in con.execute("SELECT woning_id FROM listings")}
-        added = 0
+        added, new = 0, []
         for l in listings:
             if l["woning_id"] in known:
                 con.execute("""UPDATE listings SET address=:address, price=:price, service_charges=:service_charges,
@@ -397,11 +398,14 @@ def store(source, listings):
                                VALUES (:woning_id, :address, :price, :service_charges, :rooms, :surface, :status,
                                :available, :link, :react_link, :image, :lat, :lng, :ts, :ts, 1, :baseline, :source)""",
                             {**l, "ts": ts, "baseline": 1 if first_run else 0, "source": source})
+                if not first_run:
+                    new.append({**l, "source": source})
         # Anything from this source not returned this time is gone from the site (or no longer matches the filters)
         con.execute("UPDATE listings SET active=0 WHERE source=? AND last_seen <> ?", (source, ts))
         con.execute("INSERT INTO scrapes (at, found, added, source) VALUES (?, ?, ?, ?)",
                     (ts, len(listings), added, source))
     print(f"Stored {len(listings)} {source} listings ({added} new) in {DB_PATH}")
+    return new
 
 
 def export_csv():
@@ -418,17 +422,80 @@ def export_csv():
 
 def run_scrape():
     """Scrape every source; one failing source does not stop (or wipe) the others."""
-    errors = []
+    errors, new = [], []
     for source, (name, scraper) in SCRAPERS.items():
         print(f"Scraping {name} ...")
         try:
-            store(source, scraper())
+            new += store(source, scraper())
         except Exception as e:  # noqa: BLE001
             print(f"  FAILED: {e}")
             errors.append(f"{name}: {e}")
     export_csv()
+    bbox = get_bbox()
+    notify_new([l for l in new if in_bbox(l["lat"], l["lng"], bbox)])
     if errors:
         raise RuntimeError("; ".join(errors))
+
+
+# ---------------------------------------------------------------- Signal notifications
+# signal.conf (JSON): {"account": "+31612345678", "to": "note-to-self", "map_url": "https://..."}
+#   account: the Signal account signal-cli is linked to / registered as
+#   to:      "note-to-self", a phone number, or "group:<base64 group id>"
+SIGNAL_CONF = os.path.join(HERE, "signal.conf")
+SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden"}
+signal_lock = threading.Lock()
+
+
+def signal_message(l, map_url):
+    details = ", ".join(x for x in (f"€{l['price']:,}".replace(",", ".") if l.get("price") else None,
+                                    f"{l['rooms']} kamers" if l.get("rooms") else None,
+                                    f"{l['surface']} m²" if l.get("surface") else None) if x)
+    lines = [f"🏠 Nieuw bij {SOURCE_NAMES.get(l['source'], l['source'])}: {l['address']}", details, l["link"]]
+    if map_url:
+        lines.append(f"Kaart: {map_url}")
+    return "\n".join(x for x in lines if x)
+
+
+def send_signal(text, conf):
+    to = conf.get("to", "note-to-self")
+    cmd = ["signal-cli", "-a", conf["account"], "send", "-m", text]
+    if to == "note-to-self":
+        cmd.append("--note-to-self")
+    elif to.startswith("group:"):
+        cmd += ["-g", to[len("group:"):]]
+    else:
+        cmd.append(to)
+    subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=180)
+
+
+def notify_new(listings):
+    """Send one Signal message per new listing, in the background (signal-cli is slow to start)."""
+    if not listings:
+        return
+    try:
+        with open(SIGNAL_CONF, encoding="utf-8") as f:
+            conf = json.load(f)
+    except FileNotFoundError:
+        return  # notifications not set up
+    except ValueError as e:
+        print(f"  signal: {SIGNAL_CONF} is not valid: {e}")
+        return
+
+    def run():
+        with signal_lock:
+            for l in listings:
+                try:
+                    send_signal(signal_message(l, conf.get("map_url")), conf)
+                    print(f"  signal: sent {l['woning_id']}")
+                except subprocess.CalledProcessError as e:
+                    print(f"  signal: sending {l['woning_id']} failed: {(e.stderr or e.stdout).strip()}")
+                except Exception as e:  # noqa: BLE001
+                    print(f"  signal: sending {l['woning_id']} failed: {e!r}")
+            # A linked device should also receive now and then, or Signal considers it stale
+            subprocess.run(["signal-cli", "-a", conf["account"], "receive", "-t", "5"],
+                           capture_output=True, timeout=180)
+
+    threading.Thread(target=run, daemon=True).start()
 
 
 def listings_payload():

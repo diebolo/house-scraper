@@ -1,0 +1,65 @@
+# Huis tools
+
+Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars and Makelaardij Van der Linden,
+keeps every listing in `listings.db`, and shows them on a map (`vbt_map.py` + `map.html`).
+
+## Deployment (raspi)
+
+Runs on a Raspberry Pi 3 (Debian 13, aarch64), reachable over Tailscale as `raspi`.
+
+- Code lives in `~/huis-tools` on the Pi. Deploy with `./deploy.sh`: it copies the code and restarts
+  the service, and never overwrites the live `listings.db` on the Pi.
+- `vbt-map.service` (systemd) runs `vbt_map.py --host 127.0.0.1 --port 8000` as user `pi`.
+- `vbt-scrape.timer` calls `/refresh` every 30 minutes.
+- `tailscale serve --bg 8000` publishes it tailnet-only at https://raspi.tail3ad68b.ts.net/
+  (Tailscale Serve had to be enabled once in the tailnet admin).
+
+Files on the Pi that are not in git (all `chmod 600`, gitignored):
+
+| File | Contents |
+| --- | --- |
+| `vdl.conf` | `{"username": ..., "password": ...}` for the Van der Linden IDD account |
+| `vdl_cookies.txt` | Van der Linden session cookies |
+| `signal.conf` | `{"account": "+31...", "to": "note-to-self", "map_url": "https://..."}` |
+
+## Van der Linden
+
+- All rentals are on one server-rendered page (`/woning-huren/`); coordinates come from the
+  `PruneCluster.Marker(lat, lng); marker.data.id = <id>` lines in the map script. Ids are stored as `vdl-<id>`.
+- Skipped: "Belangstellendenlijst" cards (projects with a price range) and "Seniorenwoning".
+  The overview page does not show the property type, so houses can show up too.
+- **Reacting:** logged in, a listing's react form is a single button (POST `save=1` to the listing URL,
+  no CSRF token). The server does this from the map's "Reageer (IDD)" button and from Ctrl+drag,
+  so it works from a phone without a userscript.
+- **Login:** `/auth/connect/` redirects to an OpenID login at `auth.eye-move.nl` (username/password form
+  with `__RequestVerificationToken`, no captcha). Without browser-like headers
+  (`Upgrade-Insecure-Requests`, `Sec-Fetch-*`) vanderlinden.nl sends an `http://` redirect_uri and
+  the login server answers `unauthorized_client`. See `VDL_HEADERS` in `vbt_map.py`.
+
+## vb&t
+
+- JSON API (`/api/properties/search`). Reacting needs a captcha, so it opens the react page;
+  `vbt-reageer.user.js` (Tampermonkey) ticks the privacy box, fills the note and, after you submit,
+  marks the listing reacted on the Pi.
+
+## Signal notifications
+
+New listings inside the box are sent with signal-cli after each scrape (`notify_new` in `vbt_map.py`);
+without `signal.conf` nothing is sent.
+
+- signal-cli 0.14.10 is installed in `/opt` (Java 25 from Debian, `openjdk-25-jre-headless`).
+- signal-cli does **not** ship libsignal for Linux aarch64. `libsignal_jni.so` was cross-compiled from
+  `signalapp/libsignal` at the matching tag (v0.106.1, see the `libsignal-client-*.jar` name) in a
+  `rust:1-bookworm` container with `gcc-aarch64-linux-gnu`, a CMake toolchain file for BoringSSL
+  (`CMAKE_TOOLCHAIN_FILE_aarch64_unknown_linux_gnu`, otherwise BoringSSL is built for the host and linking
+  fails with "file in wrong format"), then added to the jar as `libsignal_jni_aarch64.so`
+  (original kept as `.jar.orig`). **Redo this after upgrading signal-cli.**
+- The Pi is a linked device of our own Signal account (`signal-cli link`; the QR/link request
+  expires after a few minutes, scan it from Signal's own "Link new device" scanner).
+- **Finding:** messages from a linked device come from our own account, and Signal never notifies
+  you about your own messages, so Note to Self (or a group) arrives silently. For notifications that
+  buzz, the Pi needs its own Signal account (separate number), or use another channel such as ntfy.
+- signal-cli-rest-api (Docker) wraps the same signal-cli, so it would not be lighter on a Pi 3.
+- WhatsApp has no personal-account CLI: the official route is the Business Platform (business
+  account, separate number, template messages); unofficial companion-device libraries (whatsmeow,
+  Baileys) break the terms of service and risk a ban.
