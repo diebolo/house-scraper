@@ -317,6 +317,7 @@ class Handler(SimpleHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser()
+    ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--no-serve", action="store_true")
     args = ap.parse_args()
@@ -324,8 +325,8 @@ def main():
     run_scrape()
     if args.no_serve:
         return
-    srv = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    print(f"Map running at http://localhost:{args.port}  (Ctrl+C to stop)", flush=True)
+    srv = ThreadingHTTPServer((args.host, args.port), Handler)
+    print(f"Map running at http://{args.host}:{args.port}  (Ctrl+C to stop)", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

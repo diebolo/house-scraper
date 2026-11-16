@@ -1,14 +1,13 @@
 // ==UserScript==
 // @name         vb&t reageer helper
 // @namespace    huis-tools
-// @version      1.2
+// @version      1.3
 // @description  On vb&t react pages: tick the privacy statement, optionally fill a note, scroll to the captcha. You solve the captcha and click Verstuur yourself.
 // @match        https://vbth.eye-move.nl/Contact/WoningReactie.html*
 // @match        https://vbth.eye-move.nl/Contact.aspx*
 // @run-at       document-idle
 // @grant        GM_xmlhttpRequest
-// @connect      localhost
-// @connect      127.0.0.1
+// @connect      raspi.tail3ad68b.ts.net
 // ==/UserScript==
 
 (function () {
@@ -22,8 +21,8 @@ Dankjewel!
 
 Marijn & Dielof`;
 
-  // Local map server that keeps the database (python3 vbt_map.py)
-  const TRACKER = 'http://localhost:8000/api/reacted';
+  // Map server on the raspi (reachable over Tailscale) that keeps the database
+  const TRACKER = 'https://raspi.tail3ad68b.ts.net/api/reacted';
   const PENDING_KEY = 'vbt-helper-pending';
 
   const woningId = new URLSearchParams(location.search).get('WoningID');
@@ -34,7 +33,7 @@ Marijn & Dielof`;
       data: JSON.stringify({ woningId: id, reacted: true }),
       onload: r => banner(r.status === 200 ? '✓ Reaction sent and saved in your listings database.'
                                            : '✓ Reaction sent (database: server error ' + r.status + ')', '#2b8a3e'),
-      onerror: () => banner('✓ Reaction sent. Map server not running, so it was NOT saved in the database.', '#e8590c'),
+      onerror: () => banner('✓ Reaction sent. Map server (raspi) unreachable, so it was NOT saved in the database.', '#e8590c'),
     });
   }
 
