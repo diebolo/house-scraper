@@ -50,6 +50,7 @@ VDL_LIST = VDL_BASE + "/woning-huren/"
 VDL_SKIP_LABELS = {"Belangstellendenlijst", "Seniorenwoning"}
 NMG_LIST = "https://nmgwonen.nl/huur/"
 NMG_SKIP_LABELS = {"Ingetrokken"}
+NMG_REACT_URL = "https://nmgwonen.mijnklantdossier.nl/Contact/WoningReactie/?WoningID={}"
 SOURCES = ("vbt", "vdl", "nmg")
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "listings.db")
@@ -315,6 +316,8 @@ def scrape_nmg():
             outside += 1
         avail = re.search(r'house__rent-label">(.*?)</span>', card, re.S)
         image = re.search(r'<img[^>]*\ssrc="(https://[^"]+)"', card)
+        # The photo folder is the eyemove WoningID: .../eyemove/wonen/34.914.653/... -> 34914653
+        eyemove_id = re.search(r"/eyemove/wonen/([\d.]+)/", image.group(1)) if image else None
         woning_id = "nmg-" + link.group(2)
         listings[woning_id] = {
             "woning_id": woning_id,
@@ -327,7 +330,8 @@ def scrape_nmg():
                        "rentinuse" if label.startswith("Verhuurd") else "available"),
             "available": _nmg_date(avail.group(1)) if avail else None,
             "link": link.group(1),
-            "react_link": link.group(1),  # reacting needs a login on nmgwonen.nl
+            "react_link": NMG_REACT_URL.format(eyemove_id.group(1).replace(".", "")) if eyemove_id
+                          else link.group(1),
             "image": image.group(1) if image else None,
             "lat": lat,
             "lng": lng,

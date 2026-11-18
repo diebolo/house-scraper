@@ -52,7 +52,9 @@ Files on the Pi that are not in git (all `chmod 600`, gitignored):
   Ids are stored as `nmg-<url slug>`.
 - The card's door icon is "Aantal kamers". Labels: `Onder optie` → option, `Verhuurd …` → rented,
   `Ingetrokken` skipped. Any property type is kept.
-- Reacting needs a login on nmgwonen.nl; the map just links to the listing.
+- React link: `nmgwonen.mijnklantdossier.nl/Contact/WoningReactie/?WoningID=<id>`. The id is not on
+  the overview page, but it is the photo folder (`/eyemove/wonen/34.914.653/` → `34914653`).
+  Reacting needs a login there.
 
 ## Signal notifications
 
