@@ -1,6 +1,6 @@
 # Huis tools
 
-Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars and Makelaardij Van der Linden,
+Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars, Makelaardij Van der Linden and NMG Wonen,
 keeps every listing in `listings.db`, and shows them on a map (`vbt_map.py` + `map.html`).
 
 ## Deployment (raspi)
@@ -41,6 +41,16 @@ Files on the Pi that are not in git (all `chmod 600`, gitignored):
 - JSON API (`/api/properties/search`). Reacting needs a captcha, so it opens the react page;
   `vbt-reageer.user.js` (Tampermonkey) ticks the privacy box, fills the note and, after you submit,
   marks the listing reacted on the Pi.
+
+## NMG Wonen
+
+- `/huur/` is a WordPress page (eyemove plugin), paginated by 12, but the map script
+  `var Wonen = {"maps": [...]}` holds every listing matching the query (`adres_plaats_postcode`,
+  `huurprijs[min]`, `huurprijs[max]`) with its coordinates and card HTML, so one request is enough.
+  Ids are stored as `nmg-<url slug>`.
+- The card's door icon is "Aantal kamers". Labels: `Onder optie` → option, `Verhuurd …` → rented,
+  `Ingetrokken` skipped. Any property type is kept.
+- Reacting needs a login on nmgwonen.nl; the map just links to the listing.
 
 ## Signal notifications
 

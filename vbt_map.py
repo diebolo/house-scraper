@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
 """
-Scrape rental listings from vb&t Verhuurmakelaars and Makelaardij Van der Linden,
+Scrape rental listings from vb&t Verhuurmakelaars, Makelaardij Van der Linden and NMG Wonen,
 track them in a SQLite database, and show them on a map.
 
-Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API) and
-"vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>").
+Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API),
+"vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>") and
+"nmg" (nmgwonen.nl/huur, one HTML page; ids stored as "nmg-<url slug>").
 
 Filters:
   Plaats: Amsterdam | Huurprijs: 1000 - 2000 | Kamers: 3+ | Type: Appartement (vb&t only;
-  Van der Linden does not list the type, its waiting-list projects and senior homes are skipped)
+  Van der Linden does not list the type, its waiting-list projects and senior homes are skipped;
+  NMG Wonen: any type, withdrawn listings are skipped)
   + BBOX (lng/lat box, applied locally): listings outside it are stored and shown
     on the map (faded), but left out of the side list and the CSV
 
@@ -46,7 +48,9 @@ REACT_URL = "https://vbth.eye-move.nl/Contact/WoningReactie.html?WoningID={}"
 VDL_BASE = "https://www.vanderlinden.nl"
 VDL_LIST = VDL_BASE + "/woning-huren/"
 VDL_SKIP_LABELS = {"Belangstellendenlijst", "Seniorenwoning"}
-SOURCES = ("vbt", "vdl")
+NMG_LIST = "https://nmgwonen.nl/huur/"
+NMG_SKIP_LABELS = {"Ingetrokken"}
+SOURCES = ("vbt", "vdl", "nmg")
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "listings.db")
 OUT_CSV = os.path.join(HERE, "listings.csv")
@@ -263,6 +267,76 @@ def scrape_vdl():
     return list(listings.values())
 
 
+NMG_MONTHS = {m: i for i, m in enumerate(("januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus",
+                                           "september", "oktober", "november", "december"), 1)}
+
+
+def _nmg_date(text):
+    """"Beschikbaar per: 1 december 2026" -> "2026-12-01" ("Per datum" / "Direct" -> None)."""
+    m = re.search(r"(\d{1,2})\s+([a-z]+)\s+(\d{4})", (text or "").lower())
+    if m and m.group(2) in NMG_MONTHS:
+        return f"{m.group(3)}-{NMG_MONTHS[m.group(2)]:02d}-{int(m.group(1)):02d}"
+    return None
+
+
+def scrape_nmg():
+    """NMG Wonen (WordPress + eyemove): the /huur/ page is paginated, but its map script
+    (var Wonen = {"maps": [...]}) holds every matching listing with coordinates and the card HTML."""
+    query = urllib.parse.urlencode({"adres_plaats_postcode": FILTER["city"],
+                                    "huurprijs[min]": FILTER["priceRental"]["min"],
+                                    "huurprijs[max]": FILTER["priceRental"]["max"]})
+    page = get_text(NMG_LIST + "?" + query)
+    m = re.search(r"var Wonen = (\{.*?\});\s*\n", page)
+    if not m:
+        raise RuntimeError("nmgwonen.nl: map data (var Wonen) not found, the page layout changed")
+    bbox, listings, outside, skipped = get_bbox(), {}, 0, 0
+    for item in json.loads(m.group(1)).get("maps", []):
+        card = item.get("template", "")
+        link = re.search(r'href="(https://nmgwonen\.nl/woning/([^"/]+)/)" class="house__overlay"', card)
+        heading = re.search(r"<h2>\s*(.*?)\s*<span>(.*?)</span>", card, re.S)
+        if not link or not heading:
+            continue
+        label = html.unescape(re.search(r'house__label">(.*?)</span>', card, re.S).group(1)).strip() \
+            if "house__label" in card else ""
+        values = [html.unescape(re.sub(r"<[^>]+>", "", v)).strip()
+                  for v in re.findall(r'<span class="">(.*?)</span>', card, re.S)]
+        price_text = next((v for v in values if "€" in v), "")
+        surface = next((v for v in values if "m2" in v), None)
+        rooms = next((v for v in values if v.isdigit()), None)
+        city = html.unescape(heading.group(2)).strip()
+        price = _int(price_text) if "p/j" not in price_text else None  # per year = commercial
+        rooms = int(rooms) if rooms else 0
+        if (label in NMG_SKIP_LABELS or city.lower() != FILTER["city"].lower() or rooms < MIN_ROOMS
+                or price is None or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
+            skipped += 1
+            continue
+        lat, lng = item.get("latitude"), item.get("longitude")
+        if not in_bbox(lat, lng, bbox):
+            outside += 1
+        avail = re.search(r'house__rent-label">(.*?)</span>', card, re.S)
+        image = re.search(r'<img[^>]*\ssrc="(https://[^"]+)"', card)
+        woning_id = "nmg-" + link.group(2)
+        listings[woning_id] = {
+            "woning_id": woning_id,
+            "address": f"{html.unescape(heading.group(1)).strip()}, {city}",
+            "price": price,
+            "service_charges": None,
+            "rooms": rooms,
+            "surface": _int(surface),
+            "status": ("option" if label == "Onder optie" else
+                       "rentinuse" if label.startswith("Verhuurd") else "available"),
+            "available": _nmg_date(avail.group(1)) if avail else None,
+            "link": link.group(1),
+            "react_link": link.group(1),  # reacting needs a login on nmgwonen.nl
+            "image": image.group(1) if image else None,
+            "lat": lat,
+            "lng": lng,
+        }
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
+
 # ---------------------------------------------------------------- Van der Linden: react via the IDD account
 # Logged in, a listing's react form is one button ("Voeg deze woning toe aan mijn IDD account",
 # POST save=1). The server logs in with the credentials in vdl.conf (JSON {"username", "password"},
@@ -373,7 +447,8 @@ def vdl_react(woning_id):
         return "added to your IDD account"
 
 
-SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden.nl", scrape_vdl)}
+SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden.nl", scrape_vdl),
+            "nmg": ("nmgwonen.nl", scrape_nmg)}
 
 
 def store(source, listings):
@@ -442,7 +517,7 @@ def run_scrape():
 #   account: the Signal account signal-cli is linked to / registered as
 #   to:      "note-to-self", a phone number, or "group:<base64 group id>"
 SIGNAL_CONF = os.path.join(HERE, "signal.conf")
-SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden"}
+SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen"}
 signal_lock = threading.Lock()
 
 
