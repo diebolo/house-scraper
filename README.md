@@ -10,6 +10,8 @@ Runs on a Raspberry Pi 3 (Debian 13, aarch64), reachable over Tailscale as `rasp
 - Code lives in `~/huis-tools` on the Pi. Deploy with `./deploy.sh`: it copies the code and restarts
   the service, and never overwrites the live `listings.db` on the Pi.
 - `vbt-map.service` (systemd) runs `vbt_map.py --host 127.0.0.1 --port 8000` as user `pi`.
+- `deploy.sh` restarts it with `sudo -n`; `/etc/sudoers.d/vbt-map` lets `pi` run only
+  `/usr/bin/systemctl restart vbt-map.service` without a password.
 - `vbt-scrape.timer` calls `/refresh` every 30 minutes.
 - `tailscale serve --bg 8000` publishes it tailnet-only at https://raspi.tail3ad68b.ts.net/
   (Tailscale Serve had to be enabled once in the tailnet admin).

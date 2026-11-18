@@ -16,7 +16,10 @@ echo "Copying files to $HOST:$DIR ..."
 scp -q vbt_map.py map.html vbt-reageer.user.js "$HOST:$DIR/"
 
 echo "Restarting vbt-map.service ..."
-ssh "$HOST" 'sudo systemctl restart vbt-map.service
+# sudo -n: fail instead of waiting for a password (a passwordless rule for this one command is in
+# /etc/sudoers.d/vbt-map). Without the exit, the check below would find the old server still running.
+ssh "$HOST" 'sudo -n /usr/bin/systemctl restart vbt-map.service || {
+  echo "Restarting vbt-map.service failed; the old code is still running." >&2; exit 1; }
 for i in $(seq 1 30); do
   curl -fsS -o /dev/null http://127.0.0.1:8000/listings.json 2>/dev/null && { echo "Server is up."; exit 0; }
   sleep 1
