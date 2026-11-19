@@ -25,6 +25,8 @@ Usage:
   python3 vbt_map.py              # scrape + serve map on http://localhost:8000
   python3 vbt_map.py --port 8080
   python3 vbt_map.py --no-serve   # only scrape (updates listings.db + listings.csv)
+  python3 vbt_map.py --telegram-chats  # find the chat_id for telegram.conf
+  python3 vbt_map.py --test-notify     # send a test message via Signal / Telegram
 
 No third-party dependencies (stdlib only).
 """
@@ -39,6 +41,7 @@ import subprocess
 import threading
 import time
 import urllib.parse
+import urllib.error
 import urllib.request
 from http.cookiejar import MozillaCookieJar
 from datetime import datetime, timedelta
@@ -579,16 +582,25 @@ def run_scrape():
         raise RuntimeError("; ".join(errors))
 
 
-# ---------------------------------------------------------------- Signal notifications
+# ---------------------------------------------------------------- notifications (Signal, Telegram)
+# New listings inside the box are sent to every channel that has a config file; without one it is skipped.
+#
 # signal.conf (JSON): {"account": "+31612345678", "to": "note-to-self", "map_url": "https://..."}
 #   account: the Signal account signal-cli is linked to / registered as
 #   to:      "note-to-self", a phone number, or "group:<base64 group id>"
+#
+# telegram.conf (JSON): {"token": "123456:ABC...", "chat_id": 123456789, "map_url": "https://..."}
+#   token:   from @BotFather; chat_id: run `python3 vbt_map.py --telegram-chats` after messaging the bot
+#   chat_id may also be a list of chat ids (one message to each)
 SIGNAL_CONF = os.path.join(HERE, "signal.conf")
+TELEGRAM_CONF = os.path.join(HERE, "telegram.conf")
+TELEGRAM_API = "https://api.telegram.org/bot{}/{}"
 SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen", "ikw": "ikwilhuren.nu"}
 signal_lock = threading.Lock()
+telegram_lock = threading.Lock()
 
 
-def signal_message(l, map_url):
+def notify_message(l, map_url):
     details = ", ".join(x for x in (f"€{l['price']:,}".replace(",", ".") if l.get("price") else None,
                                     f"{l['rooms']} kamers" if l.get("rooms") else None,
                                     f"{l['surface']} m²" if l.get("surface") else None) if x)
@@ -596,6 +608,18 @@ def signal_message(l, map_url):
     if map_url:
         lines.append(f"Kaart: {map_url}")
     return "\n".join(x for x in lines if x)
+
+
+def load_conf(path, name):
+    """The channel's JSON config, or None when it is not set up (or not valid)."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return None
+    except ValueError as e:
+        print(f"  {name}: {path} is not valid: {e}")
+        return None
 
 
 def send_signal(text, conf):
@@ -610,34 +634,99 @@ def send_signal(text, conf):
     subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=180)
 
 
+def telegram_call(conf, method, payload=None):
+    """Call the Bot API; returns its "result" or raises RuntimeError with Telegram's description."""
+    req = urllib.request.Request(TELEGRAM_API.format(conf["token"], method),
+                                 data=json.dumps(payload or {}).encode(),
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            body = json.load(r)
+    except urllib.error.HTTPError as e:  # 400/401/403 carry a JSON description
+        try:
+            body = json.load(e)
+        except ValueError:
+            raise RuntimeError(f"HTTP {e.code}") from None
+    if not body.get("ok"):
+        raise RuntimeError(body.get("description") or "request failed")
+    return body["result"]
+
+
+def send_telegram(text, conf):
+    chats = conf["chat_id"] if isinstance(conf["chat_id"], list) else [conf["chat_id"]]
+    for chat in chats:
+        telegram_call(conf, "sendMessage", {"chat_id": chat, "text": text})
+
+
+def telegram_chats():
+    """Print the chats that recently messaged the bot, to find the chat_id for telegram.conf."""
+    conf = load_conf(TELEGRAM_CONF, "telegram")
+    if not conf or not conf.get("token"):
+        raise SystemExit(f'Put {{"token": "<from @BotFather>"}} in {TELEGRAM_CONF} first')
+    seen = {}
+    for u in telegram_call(conf, "getUpdates"):
+        msg = u.get("message") or u.get("channel_post") or u.get("my_chat_member") or {}
+        chat = msg.get("chat")
+        if chat:
+            seen[chat["id"]] = chat.get("title") or " ".join(
+                x for x in (chat.get("first_name"), chat.get("last_name"), f"@{chat['username']}"
+                            if chat.get("username") else None) if x)
+    if not seen:
+        print("No messages yet: send the bot a message in Telegram (e.g. /start), then run this again.")
+    for chat_id, name in seen.items():
+        print(f"chat_id {chat_id}: {name}")
+
+
+def test_notify():
+    """Send a test message to every configured channel."""
+    conf = load_conf(TELEGRAM_CONF, "telegram")
+    if conf:
+        send_telegram("✅ Testbericht van de huizenkaart" +
+                      (f"\nKaart: {conf['map_url']}" if conf.get("map_url") else ""), conf)
+        print("telegram: test message sent")
+    conf = load_conf(SIGNAL_CONF, "signal")
+    if conf:
+        send_signal("✅ Testbericht van de huizenkaart", conf)
+        print("signal: test message sent")
+    if not (os.path.exists(TELEGRAM_CONF) or os.path.exists(SIGNAL_CONF)):
+        print(f"No channel set up: create {TELEGRAM_CONF} and/or {SIGNAL_CONF}")
+
+
 def notify_new(listings):
-    """Send one Signal message per new listing, in the background (signal-cli is slow to start)."""
+    """Send one message per new listing to every configured channel, in the background
+    (signal-cli is slow to start)."""
     if not listings:
         return
-    try:
-        with open(SIGNAL_CONF, encoding="utf-8") as f:
-            conf = json.load(f)
-    except FileNotFoundError:
-        return  # notifications not set up
-    except ValueError as e:
-        print(f"  signal: {SIGNAL_CONF} is not valid: {e}")
-        return
+    signal_conf, telegram_conf = load_conf(SIGNAL_CONF, "signal"), load_conf(TELEGRAM_CONF, "telegram")
 
-    def run():
+    def run_signal():
         with signal_lock:
             for l in listings:
                 try:
-                    send_signal(signal_message(l, conf.get("map_url")), conf)
+                    send_signal(notify_message(l, signal_conf.get("map_url")), signal_conf)
                     print(f"  signal: sent {l['woning_id']}")
                 except subprocess.CalledProcessError as e:
                     print(f"  signal: sending {l['woning_id']} failed: {(e.stderr or e.stdout).strip()}")
                 except Exception as e:  # noqa: BLE001
                     print(f"  signal: sending {l['woning_id']} failed: {e!r}")
             # A linked device should also receive now and then, or Signal considers it stale
-            subprocess.run(["signal-cli", "-a", conf["account"], "receive", "-t", "5"],
+            subprocess.run(["signal-cli", "-a", signal_conf["account"], "receive", "-t", "5"],
                            capture_output=True, timeout=180)
 
-    threading.Thread(target=run, daemon=True).start()
+    def run_telegram():
+        with telegram_lock:
+            for l in listings:
+                try:
+                    send_telegram(notify_message(l, telegram_conf.get("map_url")), telegram_conf)
+                    print(f"  telegram: sent {l['woning_id']}")
+                except Exception as e:  # noqa: BLE001
+                    print(f"  telegram: sending {l['woning_id']} failed: {e}")
+                time.sleep(1)  # Telegram allows about one message per second per chat
+
+    if signal_conf:
+        threading.Thread(target=run_signal, daemon=True).start()
+    if telegram_conf:
+        threading.Thread(target=run_telegram, daemon=True).start()
 
 
 def listings_payload():
@@ -752,7 +841,18 @@ def main():
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--no-serve", action="store_true")
+    ap.add_argument("--telegram-chats", action="store_true",
+                    help="list the chats that messaged the bot (to find chat_id for telegram.conf)")
+    ap.add_argument("--test-notify", action="store_true",
+                    help="send a test message to every configured channel and exit")
     args = ap.parse_args()
+    try:
+        if args.telegram_chats:
+            return telegram_chats()
+        if args.test_notify:
+            return test_notify()
+    except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
+        raise SystemExit(f"Failed: {getattr(e, 'stderr', None) or e}") from None
     init_db()
     try:
         run_scrape()

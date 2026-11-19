@@ -23,6 +23,7 @@ Files on the Pi that are not in git (all `chmod 600`, gitignored):
 | --- | --- |
 | `vdl.conf` | `{"username": ..., "password": ...}` for the Van der Linden IDD account |
 | `vdl_cookies.txt` | Van der Linden session cookies |
+| `telegram.conf` | `{"token": ..., "chat_id": ..., "map_url": "https://..."}` for the Telegram bot |
 | `signal.conf` | `{"account": "+31...", "to": "note-to-self", "map_url": "https://..."}` |
 
 ## Van der Linden
@@ -68,6 +69,18 @@ Files on the Pi that are not in git (all `chmod 600`, gitignored):
 - Labels: `Te huur` → available; `Verhuurd`, `Verhuurd onder voorbehoud` and `Gereserveerd` → rented
   (a tenant has already been chosen, so there is no "option" state).
 - Reacting needs a login on ikwilhuren.nu, so the map links to the listing page.
+
+## Telegram notifications
+
+New listings inside the box are sent by a Telegram bot after each scrape (`notify_new` in `vbt_map.py`,
+plain HTTPS to the Bot API, no extra software). Messages from a bot notify like any other chat; a bot
+needs no phone number of its own. Without `telegram.conf` nothing is sent.
+
+- Bot created with @BotFather (`/newbot`), which gives the token.
+- `telegram.conf` on the Pi: `{"token": ..., "chat_id": ..., "map_url": "https://raspi.tail3ad68b.ts.net/"}`
+  (`chat_id` may be a list, e.g. for a second person or a group with the bot in it).
+- To find the chat id: send the bot a message, then `python3 vbt_map.py --telegram-chats` on the Pi.
+- `python3 vbt_map.py --test-notify` sends a test message to every configured channel.
 
 ## Signal notifications
 
