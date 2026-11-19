@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """
-Scrape rental listings from vb&t Verhuurmakelaars, Makelaardij Van der Linden and NMG Wonen,
+Scrape rental listings from vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen and ikwilhuren.nu,
 track them in a SQLite database, and show them on a map.
 
 Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API),
-"vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>") and
-"nmg" (nmgwonen.nl/huur, one HTML page; ids stored as "nmg-<url slug>").
+"vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>"),
+"nmg" (nmgwonen.nl/huur, one HTML page; ids stored as "nmg-<url slug>") and
+"ikw" (ikwilhuren.nu, the map's JSON feed of every listing; ids stored as "ikw-<feed id>").
 
 Filters:
   Plaats: Amsterdam | Huurprijs: 1000 - 2000 | Kamers: 3+ | Type: Appartement (vb&t only;
   Van der Linden does not list the type, its waiting-list projects and senior homes are skipped;
-  NMG Wonen: any type, withdrawn listings are skipped)
+  NMG Wonen: any type, withdrawn listings are skipped; ikwilhuren.nu: any type, only bedrooms are
+  listed, so 2+ bedrooms counts as 3+ rooms and rooms is stored as bedrooms + 1)
   + BBOX (lng/lat box, applied locally): listings outside it are stored and shown
     on the map (faded), but left out of the side list and the CSV
 
@@ -51,7 +53,9 @@ VDL_SKIP_LABELS = {"Belangstellendenlijst", "Seniorenwoning"}
 NMG_LIST = "https://nmgwonen.nl/huur/"
 NMG_SKIP_LABELS = {"Ingetrokken"}
 NMG_REACT_URL = "https://nmgwonen.mijnklantdossier.nl/Contact/WoningReactie/?WoningID={}"
-SOURCES = ("vbt", "vdl", "nmg")
+IKW_BASE = "https://ikwilhuren.nu"
+IKW_FEED = IKW_BASE + "/aanbod/feed/projects.json"
+SOURCES = ("vbt", "vdl", "nmg", "ikw")
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "listings.db")
 OUT_CSV = os.path.join(HERE, "listings.csv")
@@ -341,6 +345,65 @@ def scrape_nmg():
     return list(listings.values())
 
 
+def scrape_ikw():
+    """ikwilhuren.nu (MVGM, all of the Netherlands): the map's feed holds every listing with its coordinates
+    and card HTML, so one request is enough. Cards list bedrooms, not rooms or the property type."""
+    feed = json.loads(get_text(IKW_FEED))
+    bbox, listings, outside, skipped = get_bbox(), {}, 0, 0
+    for feed_id, item in feed.items():
+        card = item.get("cardInnerHtml", "")
+        link = re.search(r'href="(/object/[^"]+)"', card)
+        title = re.search(r'class="stretched-link"[^>]*>\s*(.*?)\s*</a>\s*</span>\s*<span>(.*?)</span>', card, re.S)
+        if not link or not title:
+            continue
+        label = re.search(r'status-dot[^>]*></span>\s*(.*?)\s*</span>', card, re.S)
+        label = html.unescape(label.group(1)).strip() if label else ""
+        postcode_city = html.unescape(title.group(2)).strip()          # "1078KL Amsterdam"
+        city = re.sub(r"^\d{4}\s?[A-Z]{2}\s+", "", postcode_city)
+        values = [html.unescape(re.sub(r"<[^>]+>", "", v)).strip()
+                  for v in re.findall(r"<span[^>]*>(.*?)</span>", card.split("dotted-spans", 1)[-1], re.S)]
+        price_text = next((v for v in values if "€" in v), "")
+        surface = next((v for v in values if re.search(r"\d\s*m2$", v)), None)
+        bedrooms = next((_int(v) for v in values if "slaapkamer" in v), None)
+        price = _int(price_text) if "/mnd" in price_text else None
+        rooms = bedrooms + 1 if bedrooms else 0   # a living room plus the bedrooms
+        # "Amsterdam Zuidoost" counts as Amsterdam
+        if (not city.lower().startswith(FILTER["city"].lower()) or rooms < MIN_ROOMS
+                or price is None or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
+            skipped += 1
+            continue
+        try:
+            lat, lng = float(item["Lat"]), float(item["Lng"])
+        except (KeyError, TypeError, ValueError):
+            lat = lng = None
+        if not in_bbox(lat, lng, bbox):
+            outside += 1
+        avail = re.search(r"Beschikbaar vanaf (\d{2})-(\d{2})-(\d{4})", card)
+        image = re.search(r'<img[^>]*\ssrc="([^"]+)"', card)
+        url = IKW_BASE + link.group(1)
+        woning_id = "ikw-" + feed_id
+        listings[woning_id] = {
+            "woning_id": woning_id,
+            "address": f"{html.unescape(title.group(1)).strip()}, {city}",
+            "price": price,
+            "service_charges": None,
+            "rooms": rooms,
+            "surface": _int(surface),
+            # "Verhuurd onder voorbehoud" / "Gereserveerd": a tenant has already been chosen
+            "status": "rentinuse" if label in ("Verhuurd", "Verhuurd onder voorbehoud", "Gereserveerd") else
+                      "available",
+            "available": f"{avail.group(3)}-{avail.group(2)}-{avail.group(1)}" if avail else None,
+            "link": url,
+            "react_link": url,  # reacting needs a login on ikwilhuren.nu
+            "image": urllib.parse.urljoin(IKW_BASE, image.group(1)) if image else None,
+            "lat": lat,
+            "lng": lng,
+        }
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
+
 # ---------------------------------------------------------------- Van der Linden: react via the IDD account
 # Logged in, a listing's react form is one button ("Voeg deze woning toe aan mijn IDD account",
 # POST save=1). The server logs in with the credentials in vdl.conf (JSON {"username", "password"},
@@ -452,7 +515,7 @@ def vdl_react(woning_id):
 
 
 SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden.nl", scrape_vdl),
-            "nmg": ("nmgwonen.nl", scrape_nmg)}
+            "nmg": ("nmgwonen.nl", scrape_nmg), "ikw": ("ikwilhuren.nu", scrape_ikw)}
 
 
 def store(source, listings):
@@ -521,7 +584,7 @@ def run_scrape():
 #   account: the Signal account signal-cli is linked to / registered as
 #   to:      "note-to-self", a phone number, or "group:<base64 group id>"
 SIGNAL_CONF = os.path.join(HERE, "signal.conf")
-SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen"}
+SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen", "ikw": "ikwilhuren.nu"}
 signal_lock = threading.Lock()
 
 

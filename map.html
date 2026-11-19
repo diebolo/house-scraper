@@ -104,7 +104,7 @@ const stat = l => STATUS[l.status] || l.status || '';
 const cls = l => l.status === 'rentinuse' ? 'taken' : l.status === 'option' ? 'option' : '';
 
 const pinCls = l => [l.reactedAt ? 'reacted' : cls(l), l.isNew ? 'isnew' : '', inBox(l) ? '' : 'outside'].join(' ');
-const SOURCE = { vbt: 'vb&amp;t', vdl: 'Van der Linden', nmg: 'NMG Wonen' };
+const SOURCE = { vbt: 'vb&amp;t', vdl: 'Van der Linden', nmg: 'NMG Wonen', ikw: 'ikwilhuren.nu' };
 const srcBadge = l => `<span class="badge src">${SOURCE[l.source] || esc(l.source)}</span>`;
 const badges = l => (l.isNew ? '<span class="badge new">NEW</span>' : '') +
                     (l.reactedAt ? '<span class="badge done">✓ REACTED</span>' : '');

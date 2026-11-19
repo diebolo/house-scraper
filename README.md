@@ -1,6 +1,7 @@
 # Huis tools
 
-Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars, Makelaardij Van der Linden and NMG Wonen,
+Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen and
+ikwilhuren.nu,
 keeps every listing in `listings.db`, and shows them on a map (`vbt_map.py` + `map.html`).
 
 ## Deployment (raspi)
@@ -55,6 +56,18 @@ Files on the Pi that are not in git (all `chmod 600`, gitignored):
 - React link: `nmgwonen.mijnklantdossier.nl/Contact/WoningReactie/?WoningID=<id>`. The id is not on
   the overview page, but it is the photo folder (`/eyemove/wonen/34.914.653/` → `34914653`).
   Reacting needs a login there.
+
+## ikwilhuren.nu
+
+- MVGM's site for all of the Netherlands. The map page (`/aanbod/kaart/`) loads `/aanbod/feed/projects.json`:
+  a JSON object `{"<id>": {"Lat", "Lng", "UUId", "cardInnerHtml"}}` with **every** listing (~900, all
+  statuses), so one GET is enough and the filters are applied locally. Ids are stored as `ikw-<id>`.
+  (The `/aanbod/` list page itself filters through a session: POST forms with a Laravel CSRF token.)
+- Cards and listing pages show bedrooms ("2 slaapkamers"), not rooms or the property type: 2+ bedrooms
+  counts as 3+ rooms and `rooms` is stored as bedrooms + 1. "Amsterdam Zuidoost" counts as Amsterdam.
+- Labels: `Te huur` → available; `Verhuurd`, `Verhuurd onder voorbehoud` and `Gereserveerd` → rented
+  (a tenant has already been chosen, so there is no "option" state).
+- Reacting needs a login on ikwilhuren.nu, so the map links to the listing page.
 
 ## Signal notifications
 
