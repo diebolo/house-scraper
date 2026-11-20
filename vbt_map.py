@@ -1,18 +1,20 @@
 #!/usr/bin/env python3
 """
-Scrape rental listings from vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen and ikwilhuren.nu,
-track them in a SQLite database, and show them on a map.
+Scrape rental listings from vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen, ikwilhuren.nu
+and mijndak (Regio Amsterdam), track them in a SQLite database, and show them on a map.
 
 Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API),
 "vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>"),
-"nmg" (nmgwonen.nl/huur, one HTML page; ids stored as "nmg-<url slug>") and
-"ikw" (ikwilhuren.nu, the map's JSON feed of every listing; ids stored as "ikw-<feed id>").
+"nmg" (nmgwonen.nl/huur, one HTML page; ids stored as "nmg-<url slug>"),
+"ikw" (ikwilhuren.nu, the map's JSON feed of every listing; ids stored as "ikw-<feed id>") and
+"md" (amsterdam.mijndak.nl, the offer page's OutSystems data action; ids stored as "md-<PublicatieId>").
 
 Filters:
-  Plaats: Amsterdam | Huurprijs: 1000 - 2000 | Kamers: 3+ | Type: Appartement (vb&t only;
+  Plaats: Amsterdam | Huurprijs: 764 - 2000 | Kamers: 3+ | Type: Appartement (vb&t only;
   Van der Linden does not list the type, its waiting-list projects and senior homes are skipped;
   NMG Wonen: any type, withdrawn listings are skipped; ikwilhuren.nu: any type, only bedrooms are
-  listed, so 2+ bedrooms counts as 3+ rooms and rooms is stored as bedrooms + 1)
+  listed, so 2+ bedrooms counts as 3+ rooms and rooms is stored as bedrooms + 1; mijndak: any type,
+  price is the net rent, parking spaces and senior homes are skipped)
   + BBOX (lng/lat box, applied locally): listings outside it are stored and shown
     on the map (faded), but left out of the side list and the CSV
 
@@ -58,7 +60,13 @@ NMG_SKIP_LABELS = {"Ingetrokken"}
 NMG_REACT_URL = "https://nmgwonen.mijnklantdossier.nl/Contact/WoningReactie/?WoningID={}"
 IKW_BASE = "https://ikwilhuren.nu"
 IKW_FEED = IKW_BASE + "/aanbod/feed/projects.json"
-SOURCES = ("vbt", "vdl", "nmg", "ikw")
+MD_BASE = "https://amsterdam.mijndak.nl"
+MD_SCREEN = "Overzicht.Woningaanbod"
+MD_ACTION = "/screenservices/DAKWP/Overzicht/Woningaanbod/DataActionHaalUitgelogdAanbod"
+MD_CSRF = "T6C+9iB49TLra4jEsMeSckDMNhQ="   # OutSystems' fixed token for anonymous users (OutSystems.js)
+MD_REGION = "2"                         # SamenwerkingsverbandId of Regio Amsterdam
+MD_SKIP_DOELGROEP = {"Senioren"}
+SOURCES = ("vbt", "vdl", "nmg", "ikw", "md")
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "listings.db")
 OUT_CSV = os.path.join(HERE, "listings.csv")
@@ -66,7 +74,7 @@ OUT_CSV = os.path.join(HERE, "listings.csv")
 FILTER = {
     "city": "Amsterdam",
     "radius": 0,
-    "priceRental": {"min": 1000, "max": 2000},
+    "priceRental": {"min": 764, "max": 2000},
     "rooms": [3, 4, 5, 6, 7],  # "7" means 7 or more on the site
     "typeCategory": "apartment",
 }
@@ -406,6 +414,73 @@ def scrape_ikw():
           f"{skipped} skipped by the filters")
     return list(listings.values())
 
+def scrape_md():
+    """mijndak.nl Regio Amsterdam (WoningNet, an OutSystems app): the logged-out offer page loads every
+    listing of the region, with coordinates, from one screen data action. Its version tokens change when
+    the site is redeployed, so they are read from the module manifest and the screen's script first."""
+    manifest = json.loads(get_text(MD_BASE + "/moduleservices/moduleinfo"))["manifest"]
+    script = "/DAKWP/scripts/DAKWP." + MD_SCREEN + ".mvc.js"
+    api = re.search(re.escape(MD_ACTION.lstrip("/")) + r'", "([^"]+)"',
+                    get_text(MD_BASE + script + manifest["urlVersions"][script]))
+    if not api:
+        raise RuntimeError("mijndak: data action not found in " + script)
+    payload = {"versionInfo": {"moduleVersion": manifest["versionToken"], "apiVersion": api.group(1)},
+               "viewName": MD_SCREEN, "screenData": {"variables": {}},
+               "clientVariables": {"SamenwerkingsverbandId": MD_REGION}}
+    req = urllib.request.Request(MD_BASE + MD_ACTION, data=json.dumps(payload).encode(), method="POST", headers={
+        "Content-Type": "application/json; charset=UTF-8", "X-CSRFToken": MD_CSRF,
+        "User-Agent": "Mozilla/5.0 (listing-map)"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        data = json.load(r)["data"]
+    items = data["PublicatieLijst"]["List"]
+    if not data["Result"]["IsSuccess"] or not items:
+        raise RuntimeError(f"mijndak: no listings returned ({data['Result']})")
+    bbox, listings, outside, skipped = get_bbox(), {}, 0, 0
+    for item in items:
+        unit, adr = item["Eenheid"], item["Adres"]
+        price = round(float(unit["NettoHuur"])) if unit["NettoHuurBekend"] else None
+        # skip parking spaces and homes for seniors
+        if (item["EenheidSoort"] != "Woonruimte" or unit["Doelgroep"] in MD_SKIP_DOELGROEP
+                or adr["Woonplaats"].lower() != FILTER["city"].lower() or unit["AantalKamers"] < MIN_ROOMS
+                or price is None or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
+            skipped += 1
+            continue
+        try:
+            lat, lng = float(unit["Breedtegraad"]), float(unit["Lengtegraad"])
+            if not lat:
+                lat = lng = None
+        except (TypeError, ValueError):
+            lat = lng = None
+        if not in_bbox(lat, lng, bbox):
+            outside += 1
+        number = f"{adr['Huisnummer']}{adr['Huisletter']}"
+        extra = adr["HuisnummerToevoeging"].strip().strip("-").strip()
+        if extra:
+            number += ("-" if adr["HuisnummerToevoeging"].strip().startswith("-") else " ") + extra
+        gross = float(unit["Brutohuur"]) if unit["BrutoHuurBekend"] else 0
+        surface = float(unit["WoonVertrekkenTotOpp"]) or float(unit["TotaleOppervlakte"])
+        delivery = item["Opleverdatum"][:10]
+        url = f"{MD_BASE}/HuisDetails?PublicatieId={item['Id']}"
+        woning_id = "md-" + item["Id"]
+        listings[woning_id] = {
+            "woning_id": woning_id,
+            "address": f"{adr['Straatnaam']} {number}, {adr['Woonplaats']}",
+            "price": price,
+            "service_charges": round(gross - float(unit["NettoHuur"])) if gross else None,
+            "rooms": unit["AantalKamers"],
+            "surface": round(surface) if surface else None,
+            "status": "available",  # the list only holds listings that are open for reactions
+            "available": None if delivery.startswith("1900") else delivery,
+            "link": url,
+            "react_link": url,  # reacting needs a WoningNet / mijndak login
+            "image": item["Foto_Locatie"] or None,
+            "lat": lat,
+            "lng": lng,
+        }
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
 
 # ---------------------------------------------------------------- Van der Linden: react via the IDD account
 # Logged in, a listing's react form is one button ("Voeg deze woning toe aan mijn IDD account",
@@ -518,7 +593,8 @@ def vdl_react(woning_id):
 
 
 SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden.nl", scrape_vdl),
-            "nmg": ("nmgwonen.nl", scrape_nmg), "ikw": ("ikwilhuren.nu", scrape_ikw)}
+            "nmg": ("nmgwonen.nl", scrape_nmg), "ikw": ("ikwilhuren.nu", scrape_ikw),
+            "md": ("amsterdam.mijndak.nl", scrape_md)}
 
 
 def store(source, listings):
@@ -595,7 +671,8 @@ def run_scrape():
 SIGNAL_CONF = os.path.join(HERE, "signal.conf")
 TELEGRAM_CONF = os.path.join(HERE, "telegram.conf")
 TELEGRAM_API = "https://api.telegram.org/bot{}/{}"
-SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen", "ikw": "ikwilhuren.nu"}
+SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen", "ikw": "ikwilhuren.nu",
+                "md": "mijndak"}
 signal_lock = threading.Lock()
 telegram_lock = threading.Lock()
 

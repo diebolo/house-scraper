@@ -62,7 +62,7 @@
 <body>
 <div id="side">
   <header>
-    <h1>vb&amp;t + Van der Linden: Amsterdam (box) · €1000–2000 · 3+ kamers</h1>
+    <h1>vb&amp;t + Van der Linden: Amsterdam (box) · €764–2000 · 3+ kamers</h1>
     <div class="meta" id="meta">Loading…</div>
     <div class="row">
       <select id="sort">
@@ -104,7 +104,7 @@ const stat = l => STATUS[l.status] || l.status || '';
 const cls = l => l.status === 'rentinuse' ? 'taken' : l.status === 'option' ? 'option' : '';
 
 const pinCls = l => [l.reactedAt ? 'reacted' : cls(l), l.isNew ? 'isnew' : '', inBox(l) ? '' : 'outside'].join(' ');
-const SOURCE = { vbt: 'vb&amp;t', vdl: 'Van der Linden', nmg: 'NMG Wonen', ikw: 'ikwilhuren.nu' };
+const SOURCE = { vbt: 'vb&amp;t', vdl: 'Van der Linden', nmg: 'NMG Wonen', ikw: 'ikwilhuren.nu', md: 'mijndak' };
 const srcBadge = l => `<span class="badge src">${SOURCE[l.source] || esc(l.source)}</span>`;
 const badges = l => (l.isNew ? '<span class="badge new">NEW</span>' : '') +
                     (l.reactedAt ? '<span class="badge done">✓ REACTED</span>' : '');

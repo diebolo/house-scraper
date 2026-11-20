@@ -1,8 +1,7 @@
 # Huis tools
 
-Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen and
-ikwilhuren.nu,
-keeps every listing in `listings.db`, and shows them on a map (`vbt_map.py` + `map.html`).
+Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen,
+ikwilhuren.nu and mijndak (Regio Amsterdam), keeps every listing in `listings.db`, and shows them on a map (`vbt_map.py` + `map.html`).
 
 ## Deployment (raspi)
 
@@ -69,6 +68,25 @@ Files on the Pi that are not in git (all `chmod 600`, gitignored):
 - Labels: `Te huur` → available; `Verhuurd`, `Verhuurd onder voorbehoud` and `Gereserveerd` → rented
   (a tenant has already been chosen, so there is no "option" state).
 - Reacting needs a login on ikwilhuren.nu, so the map links to the listing page.
+
+## mijndak (Regio Amsterdam)
+
+- `amsterdam.mijndak.nl` is WoningNet's portal for the Amsterdam region, an OutSystems app. The logged-out
+  offer page (`/Woningaanbod`) gets **every** listing of the region (~170, with coordinates) from one POST to
+  `/screenservices/DAKWP/Overzicht/Woningaanbod/DataActionHaalUitgelogdAanbod`, so filters are applied locally.
+  Ids are stored as `md-<PublicatieId>`, the listing page is `/HuisDetails?PublicatieId=<id>`.
+- The request needs: `versionInfo` (`moduleVersion` = `versionToken` from `/moduleservices/moduleinfo`,
+  `apiVersion` = the token next to the action's URL in `DAKWP.Overzicht.Woningaanbod.mvc.js`; both change
+  when the site is redeployed, so `scrape_md()` reads them each time), the header
+  `X-CSRFToken: T6C+9iB49TLra4jEsMeSckDMNhQ=` (OutSystems' fixed token for anonymous users) and the client
+  variable `SamenwerkingsverbandId: "2"` (Regio Amsterdam; without it the list comes back empty).
+- `price` is the net rent (`NettoHuur`), `service_charges` is gross minus net. The feed has social rent
+  (up to ~€933), Middenhuur and Vrije sector listings.
+- Every listing in the feed is open for reactions until its deadline, so all are `available`;
+  `available` is the delivery date (`Opleverdatum`). Parking spaces (`EenheidSoort` not `Woonruimte`) and
+  homes for seniors (`Doelgroep` `Senioren`) are skipped; youth homes (`Jongeren`, youth contract) are kept. The city must be
+  exactly "Amsterdam" (the region also covers Amstelveen, Zaandam, Diemen, ...).
+- Reacting needs a WoningNet / mijndak login, so the map links to the listing page.
 
 ## Telegram notifications
 
