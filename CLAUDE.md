@@ -1,7 +1,7 @@
 # Huis tools
 
 Rental listings tracker (see `README.md`): `vbt_map.py` scrapes several rental websites into
-`listings.db` and serves `map.html`. Stdlib-only Python; keep it that way (the Pi runs it without a venv).
+`listings.db` and serves `map.html` (the "Amscanner" map). Stdlib-only Python; keep it that way (the Pi runs it without a venv).
 
 ## Adding a website (a new "source")
 
@@ -21,14 +21,16 @@ Rental listings tracker (see `README.md`): `vbt_map.py` scrapes several rental w
    ("Street 1, City"), `price` (int €/month), `service_charges`, `rooms`, `surface`,
    `status` (`available` | `option` | `rentinuse`), `available` (YYYY-MM-DD or None), `link`,
    `react_link` (the listing URL if reacting needs a login), `image` (absolute URL), `lat`, `lng`.
-   Optional: `position` (our queue position, int) and `reacted` (True marks the listing reacted).
+   Optional: `position` (our queue position, int), `reacted` (True marks the listing reacted) and
+   `segment` (mijndak's "Sociale huur" / "Middenhuur" / "Vrije sector", picks the pin colour).
    - Apply the same filters as the others: `FILTER["city"]`, `FILTER["priceRental"]` min/max,
      `MIN_ROOMS`; count `outside` with `in_bbox()` but keep those listings (the map shows them faded).
    - Print the same summary line: `N matching (X inside the box, Y outside), Z skipped by the filters`.
    - Raise (don't return `[]`) when the page layout is not recognised: `store()` marks every listing
      of a source inactive that a scrape did not return, so an empty result wipes the source.
 3. **Register it** in `SCRAPERS` and `SOURCE_NAMES` (`vbt_map.py`), `SOURCES`, the module docstring,
-   and in `SOURCE` in `map.html` (the source badge).
+   and in `SOURCE` in `map.html` (name, colour class, react capabilities for the Websites panel);
+   add its colour as `--src-<src>` / `.src-<src>` in the CSS and to the legend.
 4. **Document it** in `README.md` under its own heading: where the data comes from, id format,
    label → status mapping, filter quirks, how reacting works.
 5. **Test against a copy of the database**, never the real `listings.db`:

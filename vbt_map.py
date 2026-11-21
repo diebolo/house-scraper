@@ -127,7 +127,8 @@ def init_db():
             baseline        INTEGER NOT NULL DEFAULT 0,  -- found by the very first scrape (never "new")
             reacted_at      TEXT,
             source          TEXT NOT NULL DEFAULT 'vbt',
-            position        INTEGER                      -- our provisional place in the queue (mijndak)
+            position        INTEGER,                     -- our provisional place in the queue (mijndak)
+            segment         TEXT                         -- mijndak: Sociale huur | Middenhuur | Vrije sector
         );
         CREATE TABLE IF NOT EXISTS settings (
             key   TEXT PRIMARY KEY,
@@ -146,8 +147,10 @@ def init_db():
             cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
             if "source" not in cols:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN source TEXT NOT NULL DEFAULT 'vbt'")
-        if "position" not in {r[1] for r in con.execute("PRAGMA table_info(listings)")}:
-            con.execute("ALTER TABLE listings ADD COLUMN position INTEGER")
+        cols = {r[1] for r in con.execute("PRAGMA table_info(listings)")}
+        for col in ("position INTEGER", "segment TEXT"):
+            if col.split()[0] not in cols:
+                con.execute(f"ALTER TABLE listings ADD COLUMN {col}")
 
 
 # ---------------------------------------------------------------- scraping
@@ -574,6 +577,7 @@ def scrape_md():
             # and whether we reacted already
             "position": int(item["VoorlopigePositie"] or 0) or None,
             "reacted": bool(item["HeeftGereageerd"]),
+            "segment": item["PublicatieModule"],  # Sociale huur | Middenhuur | Vrije sector
         }
     print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
           f"{skipped} skipped by the filters")
@@ -712,20 +716,20 @@ def store(source, listings):
         known = {r[0] for r in con.execute("SELECT woning_id FROM listings")}
         added, new = 0, []
         for l in listings:
-            l = {"position": None, **l}
+            l = {"position": None, "segment": None, **l}
             if l["woning_id"] in known:
                 con.execute("""UPDATE listings SET address=:address, price=:price, service_charges=:service_charges,
                                rooms=:rooms, surface=:surface, status=:status, available=:available, link=:link,
                                react_link=:react_link, image=:image, lat=:lat, lng=:lng, position=:position,
-                               last_seen=:ts, active=1, source=:source WHERE woning_id=:woning_id""",
+                               segment=:segment, last_seen=:ts, active=1, source=:source WHERE woning_id=:woning_id""",
                             {**l, "ts": ts, "source": source})
             else:
                 added += 1
                 con.execute("""INSERT INTO listings (woning_id, address, price, service_charges, rooms, surface,
-                               status, available, link, react_link, image, lat, lng, position, first_seen,
-                               last_seen, active, baseline, source)
+                               status, available, link, react_link, image, lat, lng, position, segment,
+                               first_seen, last_seen, active, baseline, source)
                                VALUES (:woning_id, :address, :price, :service_charges, :rooms, :surface, :status,
-                               :available, :link, :react_link, :image, :lat, :lng, :position, :ts, :ts, 1,
+                               :available, :link, :react_link, :image, :lat, :lng, :position, :segment, :ts, :ts, 1,
                                :baseline, :source)""",
                             {**l, "ts": ts, "baseline": 1 if first_run else 0, "source": source})
                 if not first_run:
@@ -911,6 +915,8 @@ def listings_payload():
         last = con.execute("SELECT at FROM scrapes ORDER BY id DESC LIMIT 1").fetchone()
         rows = con.execute("SELECT * FROM listings WHERE active=1").fetchall()
         gone_reacted = con.execute("SELECT COUNT(*) FROM listings WHERE active=0 AND reacted_at IS NOT NULL").fetchone()[0]
+        last_scrapes = con.execute("""SELECT source, at, found FROM scrapes
+                                      WHERE id IN (SELECT MAX(id) FROM scrapes GROUP BY source)""").fetchall()
     out = []
     for r in rows:
         out.append({
@@ -919,12 +925,16 @@ def listings_payload():
             "status": r["status"], "available": r["available"], "link": r["link"],
             "reactLink": r["react_link"], "image": r["image"], "lat": r["lat"], "lng": r["lng"],
             "firstSeen": r["first_seen"], "reactedAt": r["reacted_at"], "source": r["source"],
-            "position": r["position"],
+            "position": r["position"], "segment": r["segment"],
             "isNew": (not r["baseline"]) and r["first_seen"] >= cutoff,
             "inBox": in_bbox(r["lat"], r["lng"], bbox),
         })
     return {"scrapedAt": last["at"] if last else None, "bbox": bbox, "defaultBbox": BBOX, "newHours": NEW_HOURS,
-            "goneReacted": gone_reacted, "listings": out}
+            "goneReacted": gone_reacted, "listings": out,
+            # per website: its domain and the last successful scrape (a failed scrape stores nothing)
+            "sources": {src: {"site": SCRAPERS[src][0],
+                              **next(({"lastScrape": s["at"], "found": s["found"]} for s in last_scrapes
+                                      if s["source"] == src), {})} for src in SCRAPERS}}
 
 
 def set_reacted(woning_id, reacted):

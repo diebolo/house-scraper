@@ -1,7 +1,18 @@
 # Huis tools
 
 Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen,
-ikwilhuren.nu and mijndak (Regio Amsterdam), keeps every listing in `listings.db`, and shows them on a map (`vbt_map.py` + `map.html`).
+ikwilhuren.nu and mijndak (Regio Amsterdam), keeps every listing in `listings.db`, and shows them on a map, **Amscanner** (`vbt_map.py` + `map.html`).
+
+## The map
+
+- Side-by-side list and map; drag the divider to resize the list (double-click resets it).
+- Sort by discovery date (newest / oldest first), price, rooms or m². Filter on website (chips, multi-select,
+  double-click a chip to show only that one), "Only new" and "Hide reacted". Filters are remembered per browser.
+- Pin colour = website: vb&t dark blue, Van der Linden orange, NMG Wonen purple, ikwilhuren.nu light blue,
+  mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
+  have a red ring, rented ones are struck through, "onder optie" has a dashed border, outside the box is faded.
+- "ⓘ Websites" lists every website with its listings count, last successful scrape and what it can do
+  (instant react, reacted synced, queue position, login needed). The capabilities are in `SOURCE` in `map.html`.
 
 ## Deployment (raspi)
 
@@ -123,6 +134,8 @@ are taken over and removed the first time a session is saved.
   when the site is redeployed, so `scrape_md()` reads them each time), the header
   `X-CSRFToken: T6C+9iB49TLra4jEsMeSckDMNhQ=` (OutSystems' fixed token for anonymous users) and the client
   variable `SamenwerkingsverbandId: "2"` (Regio Amsterdam; without it the list comes back empty).
+- `segment` is `PublicatieModule` (`Sociale huur`, `Middenhuur` or `Vrije sector`); the map colours social
+  housing gold and the rest white.
 - `price` is the net rent (`NettoHuur`), `service_charges` is gross minus net. The feed has social rent
   (up to ~€933), Middenhuur and Vrije sector listings.
 - Every listing in the feed is open for reactions until its deadline, so all are `available`;

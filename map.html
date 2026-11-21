@@ -3,126 +3,347 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Amsterdam rental listings</title>
+<title>Amscanner</title>
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
+  /* ---------------------------------------------------------------- design tokens */
+  :root {
+    /* provider colours (pins, chips, badges) */
+    --src-vbt: #1e3a8a;      --src-vbt-fg: #fff;
+    --src-vdl: #f76707;      --src-vdl-fg: #fff;
+    --src-nmg: #7048e8;      --src-nmg-fg: #fff;
+    --src-ikw: #74c0fc;      --src-ikw-fg: #0b3a5b;
+    --src-md-social: #f2c230; --src-md-social-fg: #3d2e00;
+    --src-md-free: #ffffff;  --src-md-free-fg: #343a40;
+    --reacted: #adb5bd;      --reacted-fg: #fff;
+    --new: #e03131;
+
+    --bg: #f4f5f7; --surface: #fff; --surface-2: #f8f9fa; --surface-hover: #f1f3f5;
+    --border: #e3e6ea; --border-strong: #ced4da;
+    --text: #1d2125; --text-muted: #687076; --text-faint: #98a0a6;
+    --accent: #e5383b; --accent-hover: #c92a2d; --accent-fg: #fff; --accent-soft: #fdecec;
+    --focus: #4c6ef5; --success: #2f9e44; --warning: #e67700;
+
+    --font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --fs-xs: 11px; --fs-sm: 12.5px; --fs-md: 14px; --fs-lg: 16px; --fs-xl: 20px;
+    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 24px;
+    --radius-sm: 6px; --radius: 10px; --radius-lg: 14px; --radius-pill: 999px;
+    --shadow-sm: 0 1px 2px rgba(16,24,40,.06), 0 1px 3px rgba(16,24,40,.08);
+    --shadow: 0 4px 12px rgba(16,24,40,.10), 0 2px 4px rgba(16,24,40,.06);
+    --shadow-lg: 0 20px 40px rgba(16,24,40,.18);
+    --side-w: 560px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111315; --surface: #1a1d20; --surface-2: #202427; --surface-hover: #25292d;
+      --border: #2c3135; --border-strong: #3a4045;
+      --text: #e9ecef; --text-muted: #9aa3aa; --text-faint: #6c757d;
+      --accent-soft: #3a1d1e; --reacted: #6c757d;
+    }
+  }
+
+  /* ---------------------------------------------------------------- base */
   * { box-sizing: border-box; }
-  body { margin: 0; font-family: system-ui, sans-serif; display: flex; height: 100vh; color: #222; }
-  #side { width: 360px; display: flex; flex-direction: column; border-right: 1px solid #ddd; background: #fafafa; }
-  header { padding: 12px 14px; border-bottom: 1px solid #ddd; }
-  header h1 { font-size: 17px; margin: 0 0 4px; }
-  header .meta { font-size: 12px; color: #666; }
-  header .row { display: flex; gap: 8px; margin-top: 8px; align-items: center; }
-  select, button { font: inherit; font-size: 13px; padding: 4px 8px; }
-  #list { overflow-y: auto; flex: 1; }
-  .item { padding: 10px 14px; border-bottom: 1px solid #eee; cursor: pointer; display: flex; gap: 10px; }
-  .item:hover, .item.active { background: #eef4ff; }
-  .item img { width: 72px; height: 54px; object-fit: cover; border-radius: 4px; background: #ddd; flex: none; }
-  .addr { font-weight: 600; font-size: 14px; }
-  .price { color: #0a6d3a; font-weight: 600; }
-  .small { font-size: 12px; color: #666; }
-  a.react { display: inline-block; margin-top: 4px; font-size: 12px; color: #fff; background: #d6336c;
-            padding: 2px 8px; border-radius: 3px; text-decoration: none; }
-  button.react { margin-top: 4px; font-size: 12px; color: #fff; background: #d6336c; border: 0;
-                 padding: 2px 8px; border-radius: 3px; cursor: pointer; }
-  button.react:disabled { opacity: .6; cursor: wait; }
-  a.view { font-size: 12px; margin-left: 8px; color: #555; }
-  #map { flex: 1; position: relative; }
-  .hint { font-size: 12px; color: #666; margin-top: 6px; }
-  kbd { border: 1px solid #bbb; border-radius: 3px; padding: 0 4px; background: #fff; font-size: 11px; }
-  #selbox { position: absolute; z-index: 1000; border: 2px dashed #d6336c; background: rgba(214,51,108,.12);
-            pointer-events: none; display: none; }
-  .pin.sel { outline: 3px solid #1c7ed6; }
-  #toast { position: fixed; bottom: 20px; right: 20px; z-index: 2000; max-width: 380px; background: #222; color: #fff;
-           padding: 10px 14px; border-radius: 6px; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,.3); display: none; }
-  .pin { background: #d6336c; color: #fff; font-size: 11px; font-weight: 700; border-radius: 4px;
-         padding: 2px 4px; white-space: nowrap; border: 1px solid #fff; box-shadow: 0 1px 3px rgba(0,0,0,.4);
-         text-align: center; }
-  .pin.taken { background: #888; }
-  .pin.option { background: #e8890c; }
-  .pin.reacted { background: #2b8a3e; }
-  .pin.outside { opacity: .55; }
+  html, body { height: 100%; }
+  body { margin: 0; font-family: var(--font); font-size: var(--fs-md); color: var(--text); background: var(--bg);
+         display: flex; overflow: hidden; -webkit-font-smoothing: antialiased; }
+  a { color: inherit; }
+  button, select, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  kbd { border: 1px solid var(--border-strong); border-bottom-width: 2px; border-radius: 4px; padding: 0 5px;
+        background: var(--surface); font-size: var(--fs-xs); font-family: inherit; }
+
+  /* ---------------------------------------------------------------- components */
+  .btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 var(--sp-3);
+         border-radius: var(--radius-sm); border: 1px solid var(--border-strong); background: var(--surface);
+         font-size: var(--fs-sm); font-weight: 500; cursor: pointer; text-decoration: none; white-space: nowrap;
+         transition: background .12s, border-color .12s, color .12s; }
+  .btn:hover { background: var(--surface-hover); }
+  .btn:disabled { opacity: .6; cursor: wait; }
+  .btn-sm { height: 28px; padding: 0 10px; }
+  .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--accent-fg); }
+  .btn-primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .btn-ghost { border-color: transparent; background: transparent; color: var(--text-muted); }
+  .btn-ghost:hover { color: var(--text); background: var(--surface-hover); }
+  .btn.on { background: var(--text); border-color: var(--text); color: var(--surface); }
+  .btn-icon { width: 32px; padding: 0; justify-content: center; font-size: 15px; }
+
+  .select { height: 32px; padding: 0 28px 0 var(--sp-3); border-radius: var(--radius-sm); font-size: var(--fs-sm);
+            border: 1px solid var(--border-strong); background: var(--surface); cursor: pointer; appearance: none;
+            background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+            background-position: calc(100% - 15px) 14px, calc(100% - 10px) 14px; background-size: 5px 5px; background-repeat: no-repeat; }
+
+  .chip { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px 0 8px;
+          border-radius: var(--radius-pill); border: 1px solid var(--border-strong); background: var(--surface);
+          font-size: var(--fs-sm); cursor: pointer; user-select: none; transition: all .12s; }
+  .chip:hover { background: var(--surface-hover); }
+  .chip .count { color: var(--text-faint); font-variant-numeric: tabular-nums; }
+  .chip.off { opacity: .45; }
+  .chip.off .dot { background: transparent !important; }
+  .chip.toggle.on { background: var(--text); color: var(--surface); border-color: var(--text); }
+  .chip.toggle.on .count { color: inherit; opacity: .7; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; border: 1.5px solid var(--dot, #999); background: var(--dot, #999); }
+  .dot.src-md-free { background: #fff; border-color: #868e96; }
+  .dot.split { background: linear-gradient(90deg, var(--src-md-social) 50%, var(--src-md-free) 50%); border-color: #a68a1f; }
+
+  .badge { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 4px;
+           font-size: var(--fs-xs); font-weight: 600; letter-spacing: .02em; white-space: nowrap; vertical-align: 2px; }
+  .badge.new { background: var(--new); color: #fff; }
+  .badge.done { background: var(--reacted); color: var(--reacted-fg); }
+  .badge.option { background: #fff3bf; color: #8a5a00; }
+  .badge.rented { background: var(--surface-hover); color: var(--text-muted); }
+  .badge.src { background: var(--bg-src); color: var(--fg-src); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
+
+  /* provider colour classes, used by pins, badges and dots */
+  .src-vbt { --bg-src: var(--src-vbt); --fg-src: var(--src-vbt-fg); --dot: var(--src-vbt); }
+  .src-vdl { --bg-src: var(--src-vdl); --fg-src: var(--src-vdl-fg); --dot: var(--src-vdl); }
+  .src-nmg { --bg-src: var(--src-nmg); --fg-src: var(--src-nmg-fg); --dot: var(--src-nmg); }
+  .src-ikw { --bg-src: var(--src-ikw); --fg-src: var(--src-ikw-fg); --dot: var(--src-ikw); }
+  .src-md-social { --bg-src: var(--src-md-social); --fg-src: var(--src-md-social-fg); --dot: var(--src-md-social); }
+  .src-md-free { --bg-src: var(--src-md-free); --fg-src: var(--src-md-free-fg); --dot: #868e96; }
+  .src-other { --bg-src: #495057; --fg-src: #fff; --dot: #495057; }
+
+  /* ---------------------------------------------------------------- layout */
+  #side { width: var(--side-w); min-width: 360px; max-width: 75vw; display: flex; flex-direction: column;
+          background: var(--surface); position: relative; z-index: 2; }
+  #splitter { width: 6px; margin-left: -3px; margin-right: -3px; cursor: col-resize; z-index: 3; position: relative; }
+  #splitter::after { content: ""; position: absolute; inset: 0 2px; background: var(--border); transition: background .12s; }
+  #splitter:hover::after, #splitter.drag::after { background: var(--focus); }
+  #map { flex: 1; position: relative; z-index: 1; }
+
+  .topbar { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--border); }
+  .brand { display: flex; align-items: center; gap: 10px; margin-right: auto; min-width: 0; }
+  .logo { width: 32px; height: 32px; border-radius: 9px; background: var(--accent); color: #fff; display: grid;
+          place-items: center; font-weight: 800; font-size: 13px; letter-spacing: -.02em; flex: none; }
+  .brand h1 { font-size: var(--fs-lg); margin: 0; letter-spacing: -.01em; }
+  .brand .sub { font-size: var(--fs-xs); color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+  .controls { padding: var(--sp-3) var(--sp-4); border-bottom: 1px solid var(--border); display: grid; gap: var(--sp-2); background: var(--surface-2); }
+  .controls .row { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
+  .controls .label { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--text-faint);
+                     font-weight: 600; width: 62px; flex: none; }
+  .linkbtn { background: none; border: 0; padding: 0; color: var(--text-muted); font-size: var(--fs-xs); cursor: pointer; text-decoration: underline; }
+
+  .statbar { display: flex; gap: var(--sp-4); padding: var(--sp-2) var(--sp-4); font-size: var(--fs-sm); color: var(--text-muted);
+             border-bottom: 1px solid var(--border); flex-wrap: wrap; }
+  .statbar b { color: var(--text); font-variant-numeric: tabular-nums; }
+  .statbar .right { margin-left: auto; color: var(--text-faint); }
+
+  #list { overflow-y: auto; flex: 1; padding: var(--sp-3); display: grid; gap: var(--sp-2); align-content: start; background: var(--bg); }
+  .empty { text-align: center; color: var(--text-muted); padding: var(--sp-5); }
+
+  /* listing card */
+  .card { display: grid; grid-template-columns: 148px 1fr; gap: var(--sp-3); padding: var(--sp-2); background: var(--surface);
+          border: 1px solid var(--border); border-radius: var(--radius); cursor: pointer; transition: border-color .12s, box-shadow .12s;
+          position: relative; }
+  .card:hover { border-color: var(--border-strong); box-shadow: var(--shadow-sm); }
+  .card.active { border-color: var(--focus); box-shadow: 0 0 0 3px color-mix(in srgb, var(--focus) 20%, transparent); }
+  .card.isnew::before { content: ""; position: absolute; left: -1px; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--new); }
+  .card.reacted .thumb, .card.reacted .main > :not(.actions) { opacity: .55; }
+  .card.reacted .thumb img { filter: grayscale(1); }
+  .thumb { position: relative; width: 148px; height: 108px; border-radius: var(--radius-sm); overflow: hidden; background: var(--surface-hover); }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  .thumb .badge.src { position: absolute; left: 6px; top: 6px; }
+  .main { min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 2px 4px 2px 0; }
+  .title { display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+  .addr { font-weight: 600; font-size: var(--fs-md); line-height: 1.3; }
+  .facts { display: flex; gap: var(--sp-3); align-items: baseline; flex-wrap: wrap; font-size: var(--fs-sm); color: var(--text-muted); }
+  .price { color: var(--text); font-weight: 700; font-size: var(--fs-lg); font-variant-numeric: tabular-nums; }
+  .price small { font-weight: 500; color: var(--text-muted); font-size: var(--fs-xs); }
+  .facts .pos { color: var(--text); font-weight: 600; }
+  .meta { font-size: var(--fs-xs); color: var(--text-faint); }
+  .actions { display: flex; gap: 6px; margin-top: auto; padding-top: 4px; flex-wrap: wrap; align-items: center; }
+
+  /* ---------------------------------------------------------------- map */
+  .pin { background: var(--bg-src); color: var(--fg-src); font-size: 11px; font-weight: 700; border-radius: 5px;
+         padding: 2px 5px; white-space: nowrap; border: 1.5px solid #fff; box-shadow: 0 1px 4px rgba(0,0,0,.45);
+         text-align: center; font-family: var(--font); font-variant-numeric: tabular-nums; }
+  .pin.src-md-free { border-color: #495057; }
+  .pin.reacted { --bg-src: var(--reacted); --fg-src: var(--reacted-fg); border-color: #fff; }
+  .pin.taken { opacity: .6; text-decoration: line-through; }
+  .pin.option { border-style: dashed; }
+  .pin.outside { opacity: .45; }
+  .pin.isnew { box-shadow: 0 0 0 3px var(--new), 0 1px 4px rgba(0,0,0,.45); }
+  .pin.sel { outline: 3px solid var(--focus); outline-offset: 1px; }
   .handle { width: 14px; height: 14px; background: #fff; border: 2px solid #1c7ed6; border-radius: 3px;
             box-shadow: 0 1px 3px rgba(0,0,0,.4); cursor: move; }
-  button.on { background: #1c7ed6; color: #fff; border: 1px solid #1c7ed6; }
-  .pin.isnew { box-shadow: 0 0 0 3px #fcc419, 0 1px 3px rgba(0,0,0,.4); }
-  .badge { display: inline-block; font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 3px;
-           vertical-align: middle; margin-left: 4px; }
-  .badge.new { background: #fcc419; color: #222; }
-  .badge.done { background: #2b8a3e; color: #fff; }
-  .badge.src { background: #e9ecef; color: #495057; font-weight: 600; margin-left: 0; margin-right: 4px; }
-  .item.reacted { opacity: .6; }
-  button.mark { font-size: 11px; padding: 1px 6px; margin-left: 6px; cursor: pointer; }
-  .filters { display: flex; gap: 12px; margin-top: 8px; font-size: 13px; flex-wrap: wrap; }
-  .leaflet-popup-content img { width: 220px; border-radius: 4px; }
-  @media (max-width: 700px) { body { flex-direction: column-reverse; } #side { width: 100%; height: 45vh; } }
+  #selbox { position: absolute; z-index: 1000; border: 2px dashed var(--accent); background: rgba(229,56,59,.12);
+            pointer-events: none; display: none; }
+  /* muted base map, so the provider colours stand out */
+  .leaflet-tile-pane { filter: saturate(.35) brightness(1.03); }
+  .legend { background: var(--surface); color: var(--text); padding: var(--sp-2) var(--sp-3); border-radius: var(--radius);
+            box-shadow: var(--shadow); font: var(--fs-xs)/1.5 var(--font); display: grid; gap: 3px; max-width: 260px; }
+  .legend .item { display: flex; align-items: center; gap: 6px; }
+  .legend .hint { color: var(--text-muted); border-top: 1px solid var(--border); padding-top: 5px; margin-top: 3px; }
+  .leaflet-popup-content-wrapper { border-radius: var(--radius); box-shadow: var(--shadow-lg); }
+  .leaflet-popup-content { margin: 10px; font-family: var(--font); width: 240px !important; }
+  .leaflet-popup-content .pimg { width: 100%; height: 130px; object-fit: cover; border-radius: var(--radius-sm); display: block; margin-bottom: 8px; }
+  .leaflet-popup-content .main { padding: 0; }
+
+  /* ---------------------------------------------------------------- toast + providers dialog */
+  #toast { position: fixed; bottom: 20px; right: 20px; z-index: 2000; max-width: 400px; background: #1d2125; color: #fff;
+           padding: var(--sp-3) var(--sp-4); border-radius: var(--radius); font-size: var(--fs-sm); line-height: 1.5;
+           box-shadow: var(--shadow-lg); display: none; }
+  dialog { border: 0; border-radius: var(--radius-lg); padding: 0; width: min(880px, calc(100vw - 32px)); max-height: calc(100vh - 48px);
+           background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); }
+  dialog::backdrop { background: rgba(16,24,40,.45); }
+  .dlg-head { display: flex; align-items: center; padding: var(--sp-4) var(--sp-5); border-bottom: 1px solid var(--border); }
+  .dlg-head h2 { margin: 0 auto 0 0; font-size: var(--fs-lg); }
+  .dlg-body { padding: var(--sp-4) var(--sp-5) var(--sp-5); overflow: auto; }
+  .caps { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); }
+  .caps th { text-align: left; font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .05em; color: var(--text-faint);
+             font-weight: 600; padding: 0 var(--sp-2) var(--sp-2); border-bottom: 1px solid var(--border); }
+  .caps td { padding: var(--sp-3) var(--sp-2); border-bottom: 1px solid var(--border); vertical-align: top; }
+  .caps tr:last-child td { border-bottom: 0; }
+  .caps td.c { text-align: center; white-space: nowrap; }
+  .caps th.c { text-align: center; }
+  .caps .name { font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .caps .site { font-size: var(--fs-xs); color: var(--text-muted); }
+  .caps .note { color: var(--text-muted); font-size: var(--fs-xs); margin-top: 4px; line-height: 1.45; max-width: 360px; }
+  .yes { color: var(--success); font-weight: 700; }
+  .no { color: var(--text-faint); }
+  .yes small, .no small { display: block; font-weight: 400; color: var(--text-muted); font-size: 10.5px; }
+
+  @media (max-width: 760px) {
+    body { flex-direction: column-reverse; }
+    #side { width: 100% !important; max-width: none; min-width: 0; height: 55vh; }
+    #splitter { display: none; }
+    .card { grid-template-columns: 110px 1fr; }
+    .thumb { width: 110px; height: 90px; }
+    .legend { display: none; }
+  }
 </style>
 </head>
 <body>
-<div id="side">
-  <header>
-    <h1>vb&amp;t + Van der Linden: Amsterdam (box) · €764–2000 · 3+ kamers</h1>
-    <div class="meta" id="meta">Loading…</div>
+<aside id="side">
+  <div class="topbar">
+    <div class="brand">
+      <div class="logo">Am</div>
+      <div style="min-width:0">
+        <h1>Amscanner</h1>
+        <div class="sub" id="subtitle">Amsterdam · €764–2000 · 3+ kamers</div>
+      </div>
+    </div>
+    <button class="btn" id="providersBtn" title="Websites and what they can do">ⓘ Websites</button>
+    <button class="btn" id="editBox" title="Drag the corners of the blue box to change it">✎ Edit box</button>
+    <button class="btn" id="resetBox" style="display:none">Reset</button>
+    <button class="btn btn-icon" id="refresh" title="Re-scrape all websites now">↻</button>
+  </div>
+  <div class="controls">
     <div class="row">
-      <select id="sort">
-        <option value="price">Sort: price ↑</option>
-        <option value="-price">Sort: price ↓</option>
-        <option value="-rooms">Sort: rooms ↓</option>
-        <option value="-surface">Sort: m² ↓</option>
+      <span class="label">Sort</span>
+      <select id="sort" class="select">
+        <option value="-firstSeen">Newest first</option>
+        <option value="firstSeen">Oldest first</option>
+        <option value="price">Price ↑</option>
+        <option value="-price">Price ↓</option>
+        <option value="-rooms">Rooms ↓</option>
+        <option value="-surface">m² ↓</option>
       </select>
-      <button id="refresh">↻ Re-scrape</button>
-      <button id="editBox" title="Drag the corners of the blue box to change it">✎ Edit box</button>
-      <button id="resetBox" style="display:none">Reset box</button>
+      <span class="chip toggle" id="onlyNew" role="button" tabindex="0">Only new</span>
+      <span class="chip toggle" id="hideReacted" role="button" tabindex="0">Hide reacted</span>
     </div>
-    <div class="filters">
-      <label><input type="checkbox" id="hideReacted"> Hide reacted</label>
-      <label><input type="checkbox" id="onlyNew"> Only new</label>
+    <div class="row">
+      <span class="label">Websites</span>
+      <div style="display:flex;gap:var(--sp-2);flex-wrap:wrap;flex:1;align-items:center">
+        <span id="srcChips" style="display:contents"></span>
+        <button class="linkbtn" id="srcAll">all</button>
+      </div>
     </div>
-    <div class="hint"><kbd>Ctrl</kbd> + drag on the map to open the react pages of all selected listings (skips rented and already reacted).</div>
-  </header>
+  </div>
+  <div class="statbar" id="stats">Loading…</div>
   <div id="list"></div>
-</div>
+</aside>
+<div id="splitter" title="Drag to resize"></div>
 <div id="map"><div id="selbox"></div></div>
 <div id="toast"></div>
+<dialog id="providers">
+  <div class="dlg-head"><h2>Websites</h2><button class="btn btn-ghost btn-icon" id="providersClose" aria-label="Close">✕</button></div>
+  <div class="dlg-body" id="providersBody"></div>
+</dialog>
 <script>
-const map = L.map('map').setView([52.37, 4.89], 12);
+// ---------------------------------------------------------------- websites ("sources")
+// cls: colour class (see .src-* in the CSS). caps: shown in the Websites panel.
+const SOURCE = {
+  vbt: { name: 'vb&amp;t', cls: 'src-vbt', caps: { instant: false, synced: 'userscript', position: false, login: false },
+         react: 'Opens the react form (it has a captcha). The vbt-reageer userscript fills it in and marks the listing reacted after you submit.' },
+  vdl: { name: 'Van der Linden', cls: 'src-vdl', caps: { instant: true, synced: true, position: false, login: false },
+         react: 'One click: the Pi reacts with your IDD account, also from the phone and with Ctrl + drag.' },
+  nmg: { name: 'NMG Wonen', cls: 'src-nmg', caps: { instant: false, synced: false, position: false, login: true },
+         react: 'Opens the react form on mijnklantdossier.nl; needs a login there. Mark it reacted yourself.' },
+  ikw: { name: 'ikwilhuren.nu', cls: 'src-ikw', caps: { instant: false, synced: false, position: false, login: true },
+         react: 'Opens the listing; reacting needs an ikwilhuren.nu login. Mark it reacted yourself.' },
+  md:  { name: 'mijndak', cls: 'src-md-social', caps: { instant: false, synced: true, position: true, login: true },
+         react: 'Opens the listing; reacting needs a WoningNet login. Only listings we may react to are scraped; ' +
+                'reactions and the queue position are read back from the site. Gold = social housing, white = middenhuur / vrije sector.' },
+};
+const srcCls = l => l.source === 'md' ? (l.segment === 'Sociale huur' ? 'src-md-social' : 'src-md-free')
+                                      : (SOURCE[l.source]?.cls || 'src-other');
+const srcName = s => SOURCE[s]?.name || esc(s);
+
+// ---------------------------------------------------------------- helpers
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const euro = n => '€' + Number(n).toLocaleString('nl-NL');
+const parseTs = s => new Date(String(s).replace(' ', 'T'));
+const fmtDate = s => parseTs(s).toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' });
+function ago(s) {
+  const h = (Date.now() - parseTs(s)) / 36e5;
+  if (h < 1) return Math.max(1, Math.round(h * 60)) + ' min ago';
+  if (h < 36) return Math.round(h) + ' h ago';
+  if (h < 24 * 14) return Math.round(h / 24) + ' days ago';
+  return fmtDate(s);
+}
+const avail = d => !d ? '' : (new Date(d) <= new Date() ? 'per direct' : 'vanaf ' + new Date(d).toLocaleDateString('nl-NL'));
+const pref = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch {} return null; };
+
+// ---------------------------------------------------------------- state
+const map = L.map('map', { zoomControl: false }).setView([52.37, 4.89], 12);
+L.control.zoom({ position: 'topright' }).addTo(map);
 L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 19, attribution: '&copy; OpenStreetMap'
 }).addTo(map);
 let layer = L.layerGroup().addTo(map), data = [], markers = {}, boxLayer = null, firstLoad = true;
-let bbox = null, defaultBbox = null, editing = false, handles = L.layerGroup().addTo(map), lastPayload = null;
+let bbox = null, editing = false, handles = L.layerGroup().addTo(map), lastPayload = null;
+let hiddenSrc = new Set(JSON.parse(pref('ams-hiddenSources') || '[]'));
+let activeId = null;
 // [min_lng, min_lat, max_lng, max_lat]
 const inBox = l => !!bbox && l.lat != null && l.lng != null &&
   l.lat >= bbox[1] && l.lat <= bbox[3] && l.lng >= bbox[0] && l.lng <= bbox[2];
+const isOn = id => $(id).classList.contains('on');
 
-const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const euro = n => '€' + Number(n).toLocaleString('nl-NL');
-const avail = d => !d ? '' : (new Date(d) <= new Date() ? 'per direct' : 'vanaf ' + new Date(d).toLocaleDateString('nl-NL'));
-const STATUS = { available: 'Beschikbaar', option: 'Onder optie (reageren kan nog)', rentinuse: 'Verhuurd' };
-const stat = l => STATUS[l.status] || l.status || '';
-const cls = l => l.status === 'rentinuse' ? 'taken' : l.status === 'option' ? 'option' : '';
-
-const pinCls = l => [l.reactedAt ? 'reacted' : cls(l), l.isNew ? 'isnew' : '', inBox(l) ? '' : 'outside'].join(' ');
-const SOURCE = { vbt: 'vb&amp;t', vdl: 'Van der Linden', nmg: 'NMG Wonen', ikw: 'ikwilhuren.nu', md: 'mijndak' };
-const srcBadge = l => `<span class="badge src">${SOURCE[l.source] || esc(l.source)}</span>`;
+// ---------------------------------------------------------------- listing markup
+const pinCls = l => [srcCls(l), l.reactedAt ? 'reacted' : '', l.status === 'rentinuse' ? 'taken' : '',
+                     l.status === 'option' ? 'option' : '', l.isNew ? 'isnew' : '', inBox(l) ? '' : 'outside'].join(' ');
+const srcBadge = l => `<span class="badge src ${srcCls(l)}">${srcName(l.source)}${l.source === 'md' && l.segment ? ' · ' + esc(l.segment) : ''}</span>`;
 const badges = l => (l.isNew ? '<span class="badge new">NEW</span>' : '') +
-                    (l.reactedAt ? '<span class="badge done">✓ REACTED</span>' : '');
-const pos = l => l.position ? ` · <b>positie ${l.position}</b>` : '';
-const seen = l => 'first seen ' + new Date(l.firstSeen.replace(' ', 'T')).toLocaleDateString('nl-NL') +
-                  (l.reactedAt ? ' · reacted ' + new Date(l.reactedAt.replace(' ', 'T')).toLocaleDateString('nl-NL') : '');
+                    (l.reactedAt ? '<span class="badge done">✓ reacted</span>' : '') +
+                    (l.status === 'option' ? '<span class="badge option">onder optie</span>' : '') +
+                    (l.status === 'rentinuse' ? '<span class="badge rented">verhuurd</span>' : '');
+const facts = l => `<div class="facts"><span class="price">${euro(l.price)}<small> /mnd</small></span>
+    <span>${l.rooms} kamers</span>${l.surface ? `<span>${l.surface} m²</span>` : ''}
+    ${l.position ? `<span class="pos">positie ${l.position}</span>` : ''}
+    ${l.available ? `<span>${avail(l.available)}</span>` : ''}</div>`;
+const seen = l => `<div class="meta" title="first seen ${esc(l.firstSeen)}">found ${ago(l.firstSeen)}` +
+                  (l.reactedAt ? ` · reacted ${fmtDate(l.reactedAt)}` : '') + '</div>';
 
-function links(l) {
+function actions(l) {
   const react = l.reactLink || l.link;
   // Van der Linden: the raspi reacts with your IDD account (one click, works on the phone too)
-  const btn = l.source === 'vdl' && !l.reactedAt
-    ? `<button class="react" data-vdl="${esc(l.woningId)}">Reageer (IDD) →</button>`
-    : `<a class="react" href="${esc(react)}" target="_blank" rel="noopener">Reageer →</a>`;
-  return `${btn}
-    <a class="view" href="${esc(l.link)}" target="_blank" rel="noopener">Bekijk woning</a>
-    <button class="mark" data-id="${esc(l.woningId)}" data-reacted="${l.reactedAt ? 0 : 1}">${l.reactedAt ? 'Unmark' : 'Mark reacted'}</button>`;
+  const btn = l.reactedAt ? '' : l.source === 'vdl'
+    ? `<button class="btn btn-sm btn-primary" data-vdl="${esc(l.woningId)}">⚡ Reageer (IDD)</button>`
+    : `<a class="btn btn-sm btn-primary" href="${esc(react)}" target="_blank" rel="noopener">Reageer →</a>`;
+  return `<div class="actions">${btn}
+    <a class="btn btn-sm" href="${esc(l.link)}" target="_blank" rel="noopener">Bekijk</a>
+    <button class="btn btn-sm btn-ghost mark" data-id="${esc(l.woningId)}" data-reacted="${l.reactedAt ? 0 : 1}">${l.reactedAt ? 'Unmark' : '✓ Mark reacted'}</button></div>`;
 }
+const body = l => `<div class="main"><div class="title"><span class="addr">${esc(l.address)}</span>${badges(l)}</div>
+    ${facts(l)}${seen(l)}${actions(l)}</div>`;
+const popup = l => `${l.image ? `<img class="pimg" src="${esc(l.image)}" alt="">` : ''}
+    <div style="margin-bottom:6px">${srcBadge(l)}</div>${body(l)}`;
 
+// ---------------------------------------------------------------- reacting
 async function setReacted(id, reacted) {
   await fetch('api/reacted', { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                body: JSON.stringify({ woningId: id, reacted }) });
@@ -153,65 +374,133 @@ document.addEventListener('click', async e => {
   if (b) { e.stopPropagation(); setReacted(b.dataset.id, b.dataset.reacted === '1'); }
 });
 
-function popup(l) {
-  return `${l.image ? `<img src="${esc(l.image)}">` : ''}
-    <div class="addr">${esc(l.address)}${badges(l)}</div>
-    <div><span class="price">${euro(l.price)}</span> p/m · ${l.rooms} kamers${l.surface ? ' · ' + l.surface + ' m²' : ''}${pos(l)}</div>
-    <div class="small">${srcBadge(l)}${esc(stat(l))} ${avail(l.available)}</div>
-    <div class="small">${seen(l)}</div>
-    ${links(l)}`;
-}
+// ---------------------------------------------------------------- rendering
+const sourceShown = l => !hiddenSrc.has(l.source);
 
 function render() {
-  const key = document.getElementById('sort').value, dir = key[0] === '-' ? -1 : 1, k = key.replace('-', '');
-  const hideReacted = document.getElementById('hideReacted').checked, onlyNew = document.getElementById('onlyNew').checked;
-  const shown = data.filter(l => !(hideReacted && l.reactedAt) && !(onlyNew && !l.isNew));
-  // new listings first, then the chosen sort
-  const sorted = [...shown].sort((a, b) => (b.isNew - a.isNew) || dir * ((a[k] ?? 0) - (b[k] ?? 0)));
+  const key = $('sort').value, dir = key[0] === '-' ? -1 : 1, k = key.replace('-', '');
+  const hideReacted = isOn('hideReacted'), onlyNew = isOn('onlyNew');
+  const shown = data.filter(l => sourceShown(l) && !(hideReacted && l.reactedAt) && !(onlyNew && !l.isNew));
+  const cmp = (a, b) => typeof a[k] === 'string' || typeof b[k] === 'string'
+    ? String(a[k] ?? '').localeCompare(String(b[k] ?? '')) : (a[k] ?? 0) - (b[k] ?? 0);
+  // new listings first (the date sorts already order by discovery), then the chosen sort
+  const sorted = [...shown].sort((a, b) => (k === 'firstSeen' ? 0 : b.isNew - a.isNew) || dir * cmp(a, b));
   layer.clearLayers(); markers = {};
-  const list = document.getElementById('list'); list.innerHTML = '';
-  const bounds = [];
+  const list = $('list'); list.innerHTML = '';
   sorted.forEach(l => {
     if (l.lat != null && l.lng != null) {
       const icon = L.divIcon({ className: '', html: `<div class="pin ${pinCls(l)}">${euro(l.price)}</div>`,
-                               iconSize: [52, 18], iconAnchor: [26, 9] });
-      markers[l.woningId] = L.marker([l.lat, l.lng], { icon, zIndexOffset: inBox(l) ? 1000 : 0 })
-        .bindPopup(popup(l)).addTo(layer);
-      bounds.push([l.lat, l.lng]);
+                               iconSize: [56, 20], iconAnchor: [28, 10] });
+      markers[l.woningId] = L.marker([l.lat, l.lng], { icon, zIndexOffset: inBox(l) ? (l.reactedAt ? 500 : 1000) : 0 })
+        .bindPopup(popup(l), { maxWidth: 260 }).on('click', () => highlight(l.woningId, true)).addTo(layer);
     }
     if (!inBox(l)) return;  // outside the box: map only, not in the list
     const div = document.createElement('div');
-    div.className = 'item' + (l.reactedAt ? ' reacted' : '');
-    div.innerHTML = `<img src="${esc(l.image || '')}" loading="lazy" alt="">
-      <div><div class="addr">${esc(l.address)}${badges(l)}</div>
-      <div><span class="price">${euro(l.price)}</span> · ${l.rooms} kamers${l.surface ? ' · ' + l.surface + ' m²' : ''}${pos(l)}</div>
-      <div class="small">${srcBadge(l)}${esc(stat(l))} ${avail(l.available)}</div>
-      <div class="small">${seen(l)}</div>
-      ${links(l)}</div>`;
+    div.className = 'card' + (l.reactedAt ? ' reacted' : '') + (l.isNew ? ' isnew' : '') + (l.woningId === activeId ? ' active' : '');
+    div.dataset.id = l.woningId;
+    div.innerHTML = `<div class="thumb">${l.image ? `<img src="${esc(l.image)}" loading="lazy" alt="">` : ''}${srcBadge(l)}</div>${body(l)}`;
     div.onclick = e => {
       if (e.target.closest('a,button')) return;
-      document.querySelectorAll('.item.active').forEach(x => x.classList.remove('active'));
-      div.classList.add('active');
+      highlight(l.woningId, false);
       const m = markers[l.woningId];
-      if (m) { map.setView(m.getLatLng(), 16); m.openPopup(); }
+      if (m) { map.setView(m.getLatLng(), Math.max(map.getZoom(), 15)); m.openPopup(); }
     };
     list.appendChild(div);
   });
+  if (!list.children.length) list.innerHTML = '<div class="empty">No listings match these filters.</div>';
   if (firstLoad && boxLayer) map.fitBounds(boxLayer.getBounds(), { padding: [20, 20] });
   firstLoad = false;
-  updateMeta();
+  renderChips(); updateStats(sorted);
 }
 
-function updateMeta() {
+function highlight(id, scroll) {
+  activeId = id;
+  document.querySelectorAll('.card.active').forEach(x => x.classList.remove('active'));
+  const card = document.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
+  if (card) { card.classList.add('active'); if (scroll) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+}
+
+function renderChips() {
+  const inside = data.filter(inBox);
+  const srcs = [...new Set([...Object.keys(SOURCE), ...data.map(l => l.source)])];
+  $('srcChips').innerHTML = srcs.map(s => {
+    const n = inside.filter(l => l.source === s).length;
+    const dot = s === 'md' ? '<span class="dot split"></span>' : `<span class="dot ${SOURCE[s]?.cls || 'src-other'}"></span>`;
+    return `<span class="chip ${hiddenSrc.has(s) ? 'off' : ''}" data-src="${esc(s)}" role="button" tabindex="0"
+              title="Click to show/hide, double-click to show only this one">${dot}${srcName(s)} <span class="count">${n}</span></span>`;
+  }).join('');
+  const nNew = inside.filter(l => l.isNew && sourceShown(l)).length;
+  $('onlyNew').innerHTML = `Only new <span class="count">${nNew}</span>`;
+  $('srcAll').style.visibility = hiddenSrc.size ? 'visible' : 'hidden';
+}
+const saveHidden = () => { pref('ams-hiddenSources', JSON.stringify([...hiddenSrc])); render(); };
+$('srcChips').addEventListener('click', e => {
+  const c = e.target.closest('.chip'); if (!c) return;
+  const s = c.dataset.src;
+  hiddenSrc.has(s) ? hiddenSrc.delete(s) : hiddenSrc.add(s);
+  saveHidden();
+});
+$('srcChips').addEventListener('dblclick', e => {
+  const c = e.target.closest('.chip'); if (!c) return;
+  hiddenSrc = new Set([...new Set([...Object.keys(SOURCE), ...data.map(l => l.source)])].filter(s => s !== c.dataset.src));
+  saveHidden();
+});
+$('srcAll').onclick = () => { hiddenSrc.clear(); saveHidden(); };
+
+function updateStats(shownSorted) {
   const j = lastPayload; if (!j) return;
-  const inside = data.filter(inBox), nOut = data.length - inside.length;
+  const inside = shownSorted.filter(inBox), nOut = shownSorted.length - inside.length;
   const nNew = inside.filter(l => l.isNew).length, nReacted = inside.filter(l => l.reactedAt).length;
-  document.getElementById('meta').textContent =
-    `${inside.length} listings · ${nNew} new (last ${j.newHours}h) · ${nReacted} reacted · ` +
-    `${nOut} outside box (map only) · scraped ${j.scrapedAt}`;
+  $('stats').innerHTML = `<span><b>${inside.length}</b> listings</span><span><b>${nNew}</b> new (${j.newHours}h)</span>
+    <span><b>${nReacted}</b> reacted</span><span title="Shown faded on the map, not in the list"><b>${nOut}</b> outside box</span>
+    <span class="right" title="${esc(j.scrapedAt)}">scraped ${j.scrapedAt ? ago(j.scrapedAt) : 'never'}</span>`;
 }
 
-// ---- adjustable box ----
+// ---------------------------------------------------------------- websites panel
+function renderProviders() {
+  const j = lastPayload || {}, sources = j.sources || {};
+  const cell = (v, yesNote, noNote) => v ? `<td class="c yes">✓${typeof v === 'string' ? `<small>${v}</small>` : (yesNote ? `<small>${yesNote}</small>` : '')}</td>`
+                                         : `<td class="c no">—${noNote ? `<small>${noNote}</small>` : ''}</td>`;
+  const rows = Object.entries(SOURCE).map(([s, p]) => {
+    const info = sources[s] || {}, all = data.filter(l => l.source === s), inside = all.filter(inBox);
+    const dot = s === 'md' ? '<span class="dot split"></span>' : `<span class="dot ${p.cls}"></span>`;
+    return `<tr>
+      <td><div class="name">${dot}${p.name}</div>
+        <div class="site">${info.site ? `<a href="https://${esc(info.site)}" target="_blank" rel="noopener">${esc(info.site)}</a>` : ''}</div>
+        <div class="note">${p.react}</div></td>
+      <td class="c"><b>${inside.length}</b><small style="display:block;color:var(--text-faint)">${all.length - inside.length} outside</small></td>
+      ${cell(p.caps.instant, 'one click')}
+      ${cell(p.caps.synced, 'automatic', 'mark by hand')}
+      ${cell(p.caps.position)}
+      ${p.caps.login ? '<td class="c">yes</td>' : `<td class="c no">no${s === 'vbt' ? '<small>captcha</small>' : s === 'vdl' ? '<small>Pi logs in</small>' : ''}</td>`}
+      <td class="c" title="${esc(info.lastScrape || '')}">${info.lastScrape ? ago(info.lastScrape) : '<span class="no">never</span>'}</td>
+    </tr>`;
+  }).join('');
+  $('providersBody').innerHTML = `<table class="caps"><thead><tr>
+      <th>Website</th><th class="c">Listings</th><th class="c">Instant react</th><th class="c">Reacted synced</th>
+      <th class="c">Queue position</th><th class="c">Login to react</th><th class="c">Last scrape</th></tr></thead>
+    <tbody>${rows}</tbody></table>`;
+}
+$('providersBtn').onclick = () => { renderProviders(); $('providers').showModal(); };
+$('providersClose').onclick = () => $('providers').close();
+$('providers').addEventListener('click', e => { if (e.target === $('providers')) $('providers').close(); });
+
+// ---------------------------------------------------------------- legend
+const legend = L.control({ position: 'bottomright' });
+legend.onAdd = () => {
+  const d = L.DomUtil.create('div', 'legend');
+  const item = (cls, label) => `<div class="item"><span class="dot ${cls}"></span>${label}</div>`;
+  d.innerHTML = Object.entries(SOURCE).filter(([s]) => s !== 'md').map(([, p]) => item(p.cls, p.name)).join('') +
+    item('src-md-social', 'mijndak · sociale huur') + item('src-md-free', 'mijndak · middenhuur / vrije sector') +
+    `<div class="item"><span class="dot" style="--dot:var(--reacted)"></span>reacted</div>` +
+    `<div class="item"><span class="dot" style="--dot:#fff;border-color:var(--new);border-width:2.5px"></span>new</div>` +
+    `<div class="hint"><kbd>Ctrl</kbd> + drag to open the react pages of all selected listings</div>`;
+  L.DomEvent.disableClickPropagation(d);
+  return d;
+};
+legend.addTo(map);
+
+// ---------------------------------------------------------------- adjustable box
 const boxLatLngs = b => [[b[1], b[0]], [b[3], b[2]]];
 function drawBox() {
   if (!bbox) return;
@@ -243,42 +532,75 @@ async function saveBox(b) {
   if (!j.ok) { showToast('Could not save box: ' + esc(j.error)); return; }
   bbox = j.bbox.slice(); drawBox(); render();
 }
-document.getElementById('editBox').onclick = e => {
+$('editBox').onclick = e => {
   editing = !editing;
-  e.target.classList.toggle('on', editing);
-  e.target.textContent = editing ? '✓ Done' : '✎ Edit box';
-  document.getElementById('resetBox').style.display = editing ? '' : 'none';
+  e.currentTarget.classList.toggle('on', editing);
+  e.currentTarget.textContent = editing ? '✓ Done' : '✎ Edit box';
+  $('resetBox').style.display = editing ? '' : 'none';
   drawBox();
 };
-document.getElementById('resetBox').onclick = () => saveBox(null);
+$('resetBox').onclick = () => saveBox(null);
 
+// ---------------------------------------------------------------- loading
 async function load() {
   const r = await fetch('listings.json?t=' + Date.now());
   const j = await r.json();
-  data = j.listings; lastPayload = j; defaultBbox = j.defaultBbox;
+  data = j.listings; lastPayload = j;
   // don't overwrite the box while the user is dragging its corners
   if (!editing || !bbox) { bbox = j.bbox.slice(); drawBox(); }
   // keep an open popup open across re-renders
   const open = Object.entries(markers).find(([, m]) => m.isPopupOpen())?.[0];
   render();
   if (open && markers[open]) markers[open].openPopup();
+  if ($('providers').open) renderProviders();
 }
 
-document.getElementById('sort').onchange = render;
+// ---------------------------------------------------------------- controls
+$('sort').value = pref('ams-sort') || 'price';
+$('sort').onchange = () => { pref('ams-sort', $('sort').value); render(); };
 ['hideReacted', 'onlyNew'].forEach(id => {
-  const el = document.getElementById(id);
-  try { el.checked = localStorage.getItem('vbt-' + id) === '1'; } catch {}
-  el.onchange = () => { try { localStorage.setItem('vbt-' + id, el.checked ? '1' : '0'); } catch {} render(); };
+  const el = $(id);
+  el.classList.toggle('on', pref('vbt-' + id) === '1');
+  const toggle = () => { el.classList.toggle('on'); pref('vbt-' + id, isOn(id) ? '1' : '0'); render(); };
+  el.onclick = toggle;
+  el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
 });
+$('srcChips').addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.closest('.chip')) { e.preventDefault(); e.target.click(); } });
 // pick up "reacted" marks made by the userscript in other tabs
 setInterval(() => { if (!selStart) load().catch(() => {}); }, 20000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load().catch(() => {}); });
-document.getElementById('refresh').onclick = async e => {
-  e.target.disabled = true; e.target.textContent = 'Scraping…';
-  try { await fetch('refresh'); await load(); } finally { e.target.disabled = false; e.target.textContent = '↻ Re-scrape'; }
+$('refresh').onclick = async e => {
+  const b = e.currentTarget;
+  b.disabled = true; b.textContent = '…';
+  try {
+    const r = await fetch('refresh'), j = await r.json().catch(() => ({}));
+    if (!j.ok) showToast('Scrape finished with errors:<br>' + esc(j.error || r.status), 15000);
+    await load();
+  } finally { b.disabled = false; b.textContent = '↻'; }
 };
-// ---- Ctrl/Cmd + drag: select listings and open their react pages ----
-const mapEl = document.getElementById('map'), box = document.getElementById('selbox'), toast = document.getElementById('toast');
+
+// resizable side panel
+(() => {
+  const side = $('side'), sp = $('splitter');
+  const w = Number(pref('ams-sideW'));
+  if (w) document.documentElement.style.setProperty('--side-w', w + 'px');
+  sp.addEventListener('pointerdown', e => {
+    e.preventDefault(); sp.setPointerCapture(e.pointerId); sp.classList.add('drag');
+    const move = ev => document.documentElement.style.setProperty('--side-w', Math.round(ev.clientX) + 'px');
+    const up = () => {
+      sp.removeEventListener('pointermove', move); sp.classList.remove('drag');
+      pref('ams-sideW', Math.round(side.getBoundingClientRect().width)); map.invalidateSize();
+    };
+    sp.addEventListener('pointermove', move);
+    sp.addEventListener('pointerup', up, { once: true });
+  });
+  sp.addEventListener('dblclick', () => {
+    document.documentElement.style.removeProperty('--side-w'); pref('ams-sideW', ''); map.invalidateSize();
+  });
+})();
+
+// ---------------------------------------------------------------- Ctrl/Cmd + drag: select listings and open their react pages
+const mapEl = $('map'), box = $('selbox'), toast = $('toast');
 let selStart = null, toastTimer;
 
 function showToast(html, ms = 6000) {
@@ -312,7 +634,8 @@ document.addEventListener('mouseup', e => {
   if (Math.abs(end.x - start.x) < 4 && Math.abs(end.y - start.y) < 4) return; // just a click
 
   const bounds = L.latLngBounds(map.containerPointToLatLng(start), map.containerPointToLatLng(end));
-  const inside = data.filter(l => l.lat != null && bounds.contains([l.lat, l.lng]));
+  // only the pins that are on the map (hidden websites are skipped)
+  const inside = data.filter(l => l.lat != null && markers[l.woningId] && bounds.contains([l.lat, l.lng]));
   const rented = inside.filter(l => l.status === 'rentinuse');
   const reacted = inside.filter(l => l.reactedAt && l.status !== 'rentinuse');
   const targets = inside.filter(l => l.status !== 'rentinuse' && !l.reactedAt);
@@ -347,7 +670,7 @@ document.addEventListener('mouseup', e => {
   showToast(msg, blocked ? 15000 : 6000);
 }, true);
 
-load().catch(err => document.getElementById('meta').textContent = 'Failed to load listings.json: ' + err);
+load().catch(err => $('stats').textContent = 'Failed to load listings.json: ' + err);
 </script>
 </body>
 </html>
