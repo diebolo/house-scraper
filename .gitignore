@@ -2,6 +2,8 @@
 __pycache__/
 vdl.conf
 vdl_cookies.txt
+md_cookies.txt
+cookies.txt
 signal.conf
 telegram.conf
 secrets.json

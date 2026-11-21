@@ -21,6 +21,7 @@ Rental listings tracker (see `README.md`): `vbt_map.py` scrapes several rental w
    ("Street 1, City"), `price` (int €/month), `service_charges`, `rooms`, `surface`,
    `status` (`available` | `option` | `rentinuse`), `available` (YYYY-MM-DD or None), `link`,
    `react_link` (the listing URL if reacting needs a login), `image` (absolute URL), `lat`, `lng`.
+   Optional: `position` (our queue position, int) and `reacted` (True marks the listing reacted).
    - Apply the same filters as the others: `FILTER["city"]`, `FILTER["priceRental"]` min/max,
      `MIN_ROOMS`; count `outside` with `in_bbox()` but keep those listings (the map shows them faded).
    - Print the same summary line: `N matching (X inside the box, Y outside), Z skipped by the filters`.
@@ -40,4 +41,5 @@ Rental listings tracker (see `README.md`): `vbt_map.py` scrapes several rental w
 
 - Secrets (site logins, Telegram/Signal) are one JSON file (`secrets.example.json`), on the Pi an
   encrypted systemd credential edited with `./secrets.sh edit`; read them with `load_secret()`, never
-  from a new plaintext file. `vdl_cookies.txt` lives only on the Pi. All are gitignored.
+  from a new plaintext file. `cookies.txt` (the shared session cookie jar of every logged-in site,
+  `session_opener()` / `save_cookies()`) lives only on the Pi. All are gitignored.

@@ -108,6 +108,7 @@ const SOURCE = { vbt: 'vb&amp;t', vdl: 'Van der Linden', nmg: 'NMG Wonen', ikw: 
 const srcBadge = l => `<span class="badge src">${SOURCE[l.source] || esc(l.source)}</span>`;
 const badges = l => (l.isNew ? '<span class="badge new">NEW</span>' : '') +
                     (l.reactedAt ? '<span class="badge done">✓ REACTED</span>' : '');
+const pos = l => l.position ? ` · <b>positie ${l.position}</b>` : '';
 const seen = l => 'first seen ' + new Date(l.firstSeen.replace(' ', 'T')).toLocaleDateString('nl-NL') +
                   (l.reactedAt ? ' · reacted ' + new Date(l.reactedAt.replace(' ', 'T')).toLocaleDateString('nl-NL') : '');
 
@@ -155,7 +156,7 @@ document.addEventListener('click', async e => {
 function popup(l) {
   return `${l.image ? `<img src="${esc(l.image)}">` : ''}
     <div class="addr">${esc(l.address)}${badges(l)}</div>
-    <div><span class="price">${euro(l.price)}</span> p/m · ${l.rooms} kamers${l.surface ? ' · ' + l.surface + ' m²' : ''}</div>
+    <div><span class="price">${euro(l.price)}</span> p/m · ${l.rooms} kamers${l.surface ? ' · ' + l.surface + ' m²' : ''}${pos(l)}</div>
     <div class="small">${srcBadge(l)}${esc(stat(l))} ${avail(l.available)}</div>
     <div class="small">${seen(l)}</div>
     ${links(l)}`;
@@ -183,7 +184,7 @@ function render() {
     div.className = 'item' + (l.reactedAt ? ' reacted' : '');
     div.innerHTML = `<img src="${esc(l.image || '')}" loading="lazy" alt="">
       <div><div class="addr">${esc(l.address)}${badges(l)}</div>
-      <div><span class="price">${euro(l.price)}</span> · ${l.rooms} kamers${l.surface ? ' · ' + l.surface + ' m²' : ''}</div>
+      <div><span class="price">${euro(l.price)}</span> · ${l.rooms} kamers${l.surface ? ' · ' + l.surface + ' m²' : ''}${pos(l)}</div>
       <div class="small">${srcBadge(l)}${esc(stat(l))} ${avail(l.available)}</div>
       <div class="small">${seen(l)}</div>
       ${links(l)}</div>`;

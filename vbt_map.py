@@ -7,7 +7,8 @@ Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API),
 "vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>"),
 "nmg" (nmgwonen.nl/huur, one HTML page; ids stored as "nmg-<url slug>"),
 "ikw" (ikwilhuren.nu, the map's JSON feed of every listing; ids stored as "ikw-<feed id>") and
-"md" (amsterdam.mijndak.nl, the offer page's OutSystems data action; ids stored as "md-<PublicatieId>").
+"md" (amsterdam.mijndak.nl, the offer page's OutSystems data action; ids stored as "md-<PublicatieId>";
+with the "md" login in the secrets only the listings we may react to, the logged-in "passend aanbod").
 
 Filters:
   Plaats: Amsterdam | Huurprijs: 764 - 2000 | Kamers: 3+ | Type: Appartement (vb&t only;
@@ -125,7 +126,8 @@ def init_db():
             active          INTEGER NOT NULL DEFAULT 1,  -- still on the site (in the latest scrape)
             baseline        INTEGER NOT NULL DEFAULT 0,  -- found by the very first scrape (never "new")
             reacted_at      TEXT,
-            source          TEXT NOT NULL DEFAULT 'vbt'
+            source          TEXT NOT NULL DEFAULT 'vbt',
+            position        INTEGER                      -- our provisional place in the queue (mijndak)
         );
         CREATE TABLE IF NOT EXISTS settings (
             key   TEXT PRIMARY KEY,
@@ -144,6 +146,8 @@ def init_db():
             cols = {r[1] for r in con.execute(f"PRAGMA table_info({table})")}
             if "source" not in cols:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN source TEXT NOT NULL DEFAULT 'vbt'")
+        if "position" not in {r[1] for r in con.execute("PRAGMA table_info(listings)")}:
+            con.execute("ALTER TABLE listings ADD COLUMN position INTEGER")
 
 
 # ---------------------------------------------------------------- scraping
@@ -418,24 +422,110 @@ def scrape_ikw():
           f"{skipped} skipped by the filters")
     return list(listings.values())
 
-def scrape_md():
-    """mijndak.nl Regio Amsterdam (WoningNet, an OutSystems app): the logged-out offer page loads every
-    listing of the region, with coordinates, from one screen data action. Its version tokens change when
-    the site is redeployed, so they are read from the module manifest and the screen's script first."""
-    manifest = json.loads(get_text(MD_BASE + "/moduleservices/moduleinfo"))["manifest"]
-    script = "/DAKWP/scripts/DAKWP." + MD_SCREEN + ".mvc.js"
-    api = re.search(re.escape(MD_ACTION.lstrip("/")) + r'", "([^"]+)"',
+# ---------------------------------------------------------------- session cookies (all sites, one file)
+# The logged-in sessions (Van der Linden IDD account, mijndak) share one cookie jar, saved in cookies.txt
+# (chmod 600, only on the Pi). The old per-site files are taken over once and then removed.
+COOKIES = os.path.join(HERE, "cookies.txt")
+OLD_COOKIES = [os.path.join(HERE, f) for f in ("vdl_cookies.txt", "md_cookies.txt")]
+cookie_lock = threading.Lock()
+_opener = None
+
+
+def session_opener():
+    """One urllib opener with the shared cookie jar (cookies are kept apart per domain)."""
+    global _opener
+    with cookie_lock:
+        if _opener is None:
+            jar = MozillaCookieJar(COOKIES)
+            for path in [COOKIES] + OLD_COOKIES:
+                if os.path.exists(path):
+                    jar.load(path, ignore_discard=True, ignore_expires=True)
+            _opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+            _opener.jar = jar
+        return _opener
+
+
+def save_cookies():
+    with cookie_lock:
+        old = os.umask(0o077)  # cookie file is only readable by the server's user
+        try:
+            _opener.jar.save(ignore_discard=True, ignore_expires=True)
+        finally:
+            os.umask(old)
+        for path in OLD_COOKIES:
+            if os.path.exists(path):
+                os.remove(path)
+
+
+# Logged in (the "md" login in the secrets), the overview only shows the listings the account may react to
+# ("passend": household size, income, age, ...); the rest is on a separate "niet passend" page. The session
+# cookies (nr1Users / nr2Users, "stay logged in") are in the shared cookies.txt.
+MD_PASSEND = ("Overzicht.WoningOverzicht", "/screenservices/DAKWP/Overzicht/WoningOverzicht/DataActionHaalPassendAanbod")
+MD_LOGIN = ("Inloggen.Inloggen", "/screenservices/DAKWP/Inloggen/Inloggen/ActionLoginServer")
+md_lock = threading.Lock()
+
+
+def md_call(manifest, screen, action, body):
+    """POST to an OutSystems screen action / data action of mijndak, with the session cookies.
+    Logged in, the CSRF token is the crf=... part of the nr2Users cookie, otherwise OutSystems' fixed one."""
+    script = "/DAKWP/scripts/DAKWP." + screen + ".mvc.js"
+    api = re.search(re.escape(action.lstrip("/")) + r'", "([^"]+)"',
                     get_text(MD_BASE + script + manifest["urlVersions"][script]))
     if not api:
-        raise RuntimeError("mijndak: data action not found in " + script)
-    payload = {"versionInfo": {"moduleVersion": manifest["versionToken"], "apiVersion": api.group(1)},
-               "viewName": MD_SCREEN, "screenData": {"variables": {}},
-               "clientVariables": {"SamenwerkingsverbandId": MD_REGION}}
-    req = urllib.request.Request(MD_BASE + MD_ACTION, data=json.dumps(payload).encode(), method="POST", headers={
-        "Content-Type": "application/json; charset=UTF-8", "X-CSRFToken": MD_CSRF,
+        raise RuntimeError(f"mijndak: {action} not found in {script}")
+    op, csrf = session_opener(), MD_CSRF
+    for c in op.jar:
+        if c.name == "nr2Users":
+            m = re.search(r"crf=([^;]+)", urllib.parse.unquote(c.value))
+            csrf = m.group(1) if m else csrf
+    body = dict(body, versionInfo={"moduleVersion": manifest["versionToken"], "apiVersion": api.group(1)},
+                viewName=screen)
+    req = urllib.request.Request(MD_BASE + action, data=json.dumps(body).encode(), method="POST", headers={
+        "Content-Type": "application/json; charset=UTF-8", "X-CSRFToken": csrf,
         "User-Agent": "Mozilla/5.0 (listing-map)"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        data = json.load(r)["data"]
+    with op.open(req, timeout=60) as r:
+        out = json.load(r)
+    save_cookies()
+    return out
+
+
+def md_login(manifest, conf):
+    r = md_call(manifest, *MD_LOGIN, {"inputParameters": {
+        "Gebruikersnaam": conf["username"], "Wachtwoord": conf["password"], "IsVanContactformulier": False,
+        "ReturnUrl": "", "WoningAanbodPublicatie": "", "IsKlantContactCode": False, "SwvClient": MD_REGION,
+        "ClientInputLastUrl": "", "IsIngelogdBlijven": True, "RequestId_In": "0", "Request_In": ""}})
+    d = r.get("data") or {}
+    if r.get("exception") or d.get("IsNaarInlogAfwijzen") or d.get("MFA_WachtOpApp") or not d.get("IsNaarWoningOverzicht"):
+        flags = {k: v for k, v in d.items() if isinstance(v, bool) and v}
+        raise RuntimeError(f"mijndak: login failed ({(r.get('exception') or {}).get('message') or flags})")
+    print("  logged in to mijndak")
+
+
+def md_passend(manifest, conf):
+    """The listings the account may react to; logs in when the session has expired."""
+    body = {"screenData": {"variables": {}}, "clientVariables": {"SamenwerkingsverbandId": MD_REGION}}
+    with md_lock:
+        r = md_call(manifest, *MD_PASSEND, body)
+        if r.get("exception"):  # logged out: "Er is geen inschrijving gevonden voor deze regio"
+            md_login(manifest, conf)
+            r = md_call(manifest, *MD_PASSEND, body)
+    if r.get("exception"):
+        raise RuntimeError(f"mijndak: passend aanbod failed after logging in ({r['exception'].get('message')})")
+    return r["data"]
+
+
+def scrape_md():
+    """mijndak.nl Regio Amsterdam (WoningNet, an OutSystems app). With the "md" login in the secrets: only
+    the listings we may react to (the logged-in "passend aanbod"). Without it: the logged-out offer page,
+    which loads every listing of the region. Both come with coordinates from one screen data action, whose
+    version tokens change when the site is redeployed, so they are read from the module manifest first."""
+    manifest = json.loads(get_text(MD_BASE + "/moduleservices/moduleinfo"))["manifest"]
+    conf = load_secret("md", "username")
+    if conf and conf.get("password"):
+        data = md_passend(manifest, conf)
+    else:
+        data = md_call(manifest, MD_SCREEN, MD_ACTION, {
+            "screenData": {"variables": {}}, "clientVariables": {"SamenwerkingsverbandId": MD_REGION}})["data"]
     items = data["PublicatieLijst"]["List"]
     if not data["Result"]["IsSuccess"] or not items:
         raise RuntimeError(f"mijndak: no listings returned ({data['Result']})")
@@ -480,6 +570,10 @@ def scrape_md():
             "image": item["Foto_Locatie"] or None,
             "lat": lat,
             "lng": lng,
+            # logged in only: our provisional place in the queue (0 = not known, e.g. vrije sector / lottery)
+            # and whether we reacted already
+            "position": int(item["VoorlopigePositie"] or 0) or None,
+            "reacted": bool(item["HeeftGereageerd"]),
         }
     print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
           f"{skipped} skipped by the filters")
@@ -520,8 +614,7 @@ def load_secret(section, required):
 # ---------------------------------------------------------------- Van der Linden: react via the IDD account
 # Logged in, a listing's react form is one button ("Voeg deze woning toe aan mijn IDD account",
 # POST save=1). The server logs in with the "vdl" username/password from the secrets and keeps the
-# session cookies in vdl_cookies.txt (chmod 600).
-VDL_COOKIES = os.path.join(HERE, "vdl_cookies.txt")
+# session cookies in the shared cookies.txt (chmod 600).
 # Without browser-like headers vanderlinden.nl sends an http:// redirect_uri, which the login
 # server (auth.eye-move.nl) rejects with "unauthorized_client".
 VDL_HEADERS = {
@@ -537,38 +630,22 @@ VDL_HEADERS = {
 VDL_ADD_BUTTON = re.compile(r'<button[^>]*name="save"[^>]*>\s*Voeg deze woning toe aan mijn IDD account', re.I)
 VDL_LOGGED_OUT = "Inloggen in mijn IDD account"
 vdl_lock = threading.Lock()
-_vdl_opener = None
 
 
 class VdlError(Exception):
     pass
 
 
-def vdl_opener():
-    global _vdl_opener
-    if _vdl_opener is None:
-        jar = MozillaCookieJar(VDL_COOKIES)
-        if os.path.exists(VDL_COOKIES):
-            jar.load(ignore_discard=True, ignore_expires=True)
-        _vdl_opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
-        _vdl_opener.jar = jar
-    return _vdl_opener
-
-
 def vdl_request(url, data=None, referer=None):
     """GET (or POST form data) with the session cookies; returns (final_url, html)."""
-    op = vdl_opener()
+    op = session_opener()
     headers = dict(VDL_HEADERS, **({"Referer": referer} if referer else {}))
     body = urllib.parse.urlencode(data).encode() if data is not None else None
     if body is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
     with op.open(urllib.request.Request(url, data=body, headers=headers), timeout=30) as r:
         out = r.geturl(), r.read().decode("utf-8", "replace")
-    old = os.umask(0o077)  # cookie file is only readable by the server's user
-    try:
-        op.jar.save(ignore_discard=True, ignore_expires=True)
-    finally:
-        os.umask(old)
+    save_cookies()
     return out
 
 
@@ -635,22 +712,27 @@ def store(source, listings):
         known = {r[0] for r in con.execute("SELECT woning_id FROM listings")}
         added, new = 0, []
         for l in listings:
+            l = {"position": None, **l}
             if l["woning_id"] in known:
                 con.execute("""UPDATE listings SET address=:address, price=:price, service_charges=:service_charges,
                                rooms=:rooms, surface=:surface, status=:status, available=:available, link=:link,
-                               react_link=:react_link, image=:image, lat=:lat, lng=:lng,
+                               react_link=:react_link, image=:image, lat=:lat, lng=:lng, position=:position,
                                last_seen=:ts, active=1, source=:source WHERE woning_id=:woning_id""",
                             {**l, "ts": ts, "source": source})
             else:
                 added += 1
                 con.execute("""INSERT INTO listings (woning_id, address, price, service_charges, rooms, surface,
-                               status, available, link, react_link, image, lat, lng, first_seen, last_seen,
-                               active, baseline, source)
+                               status, available, link, react_link, image, lat, lng, position, first_seen,
+                               last_seen, active, baseline, source)
                                VALUES (:woning_id, :address, :price, :service_charges, :rooms, :surface, :status,
-                               :available, :link, :react_link, :image, :lat, :lng, :ts, :ts, 1, :baseline, :source)""",
+                               :available, :link, :react_link, :image, :lat, :lng, :position, :ts, :ts, 1,
+                               :baseline, :source)""",
                             {**l, "ts": ts, "baseline": 1 if first_run else 0, "source": source})
                 if not first_run:
                     new.append({**l, "source": source})
+            if l.get("reacted"):  # the site says we reacted (mijndak): mark it, never unmark
+                con.execute("UPDATE listings SET reacted_at=COALESCE(reacted_at, ?) WHERE woning_id=?",
+                            (ts, l["woning_id"]))
         # Anything from this source not returned this time is gone from the site (or no longer matches the filters)
         con.execute("UPDATE listings SET active=0 WHERE source=? AND last_seen <> ?", (source, ts))
         con.execute("INSERT INTO scrapes (at, found, added, source) VALUES (?, ?, ?, ?)",
@@ -837,6 +919,7 @@ def listings_payload():
             "status": r["status"], "available": r["available"], "link": r["link"],
             "reactLink": r["react_link"], "image": r["image"], "lat": r["lat"], "lng": r["lng"],
             "firstSeen": r["first_seen"], "reactedAt": r["reacted_at"], "source": r["source"],
+            "position": r["position"],
             "isNew": (not r["baseline"]) and r["first_seen"] >= cutoff,
             "inBox": in_bbox(r["lat"], r["lng"], bbox),
         })

@@ -20,7 +20,7 @@ Runs on a Raspberry Pi 3 (Debian 13, aarch64), reachable over Tailscale as `rasp
 
 All logins and channel settings are in **one JSON file** with a section per site (`vbt`, `vdl`, `nmg`,
 `ikw`, `md`: `username` / `password`) and per channel (`telegram`, `signal`). The template is
-`secrets.example.json`. So far only `vdl` is used by the code; the other logins are stored for later.
+`secrets.example.json`. So far `vdl` (reacting) and `md` (only listings we may react to) are used by the code; the other logins are stored for later.
 
 On the Pi it is a **systemd credential**, encrypted at rest:
 
@@ -62,7 +62,9 @@ ssh -t raspi 'cd huis-tools && ./secrets.sh run --telegram-chats'
 
 Locally (no `$CREDENTIALS_DIRECTORY`) `vbt_map.py` falls back to a plain `secrets.json` (gitignored).
 
-Other files on the Pi that are not in git: `vdl_cookies.txt` (Van der Linden session cookies, `chmod 600`).
+Other files on the Pi that are not in git: `cookies.txt`, the session cookies of every logged-in site
+(Van der Linden, mijndak) in one file, `chmod 600`. It replaced `vdl_cookies.txt` / `md_cookies.txt`, which
+are taken over and removed the first time a session is saved.
 
 ## Van der Linden
 
@@ -110,7 +112,9 @@ Other files on the Pi that are not in git: `vdl_cookies.txt` (Van der Linden ses
 
 ## mijndak (Regio Amsterdam)
 
-- `amsterdam.mijndak.nl` is WoningNet's portal for the Amsterdam region, an OutSystems app. The logged-out
+- `amsterdam.mijndak.nl` is WoningNet's portal for the Amsterdam region, an OutSystems app. Social housing
+  is mostly not for us (household size, income, age), so with the `md` login in the secrets only the listings
+  we may react to are scraped (see *Logged in* below). The logged-out
   offer page (`/Woningaanbod`) gets **every** listing of the region (~170, with coordinates) from one POST to
   `/screenservices/DAKWP/Overzicht/Woningaanbod/DataActionHaalUitgelogdAanbod`, so filters are applied locally.
   Ids are stored as `md-<PublicatieId>`, the listing page is `/HuisDetails?PublicatieId=<id>`.
@@ -125,6 +129,23 @@ Other files on the Pi that are not in git: `vdl_cookies.txt` (Van der Linden ses
   `available` is the delivery date (`Opleverdatum`). Parking spaces (`EenheidSoort` not `Woonruimte`) and
   homes for seniors (`Doelgroep` `Senioren`) are skipped; youth homes (`Jongeren`, youth contract) are kept. The city must be
   exactly "Amsterdam" (the region also covers Amstelveen, Zaandam, Diemen, ...).
+- **Logged in** (`md` username/password in the secrets): the overview's
+  `/screenservices/DAKWP/Overzicht/WoningOverzicht/DataActionHaalPassendAanbod` returns only the "passend"
+  listings (same item format as the logged-out feed; the rest is on the "niet passend" page,
+  `DataActionHaalNietPassendAanbod`). Together they are the whole logged-out feed.
+  - Login: POST `/screenservices/DAKWP/Inloggen/Inloggen/ActionLoginServer` with `Gebruikersnaam`,
+    `Wachtwoord`, `SwvClient: 2` and `IsIngelogdBlijven: true` ("stay logged in"). Success is
+    `IsNaarWoningOverzicht: true`; the account has no MFA (`MFA_WachtOpApp` would mean it waits for the app).
+  - It sets the cookies `nr1Users` / `nr2Users`, kept in `cookies.txt`. Logged-in requests send the
+    `crf=...` part of `nr2Users` as `X-CSRFToken` instead of the anonymous token.
+  - With an expired session the passend action answers with an exception ("Er is geen inschrijving gevonden
+    voor deze regio"); `scrape_md()` then logs in and retries once. If the login fails the scrape fails
+    (it does not fall back to the whole feed, which would bring back all the listings we cannot react to).
+  - Logged in, each listing also has our provisional queue position (`VoorlopigePositie`, stored in the
+    `position` column and shown as "positie N" on the map; `0` = not known, e.g. vrije sector or lottery)
+    and `HeeftGereageerd`: when that is true the listing is marked reacted (only marked, never unmarked,
+    so a manual mark on the map stays).
+  - Without the `md` login the logged-out feed is used, as before.
 - Reacting needs a WoningNet / mijndak login, so the map links to the listing page.
 
 ## Telegram notifications
