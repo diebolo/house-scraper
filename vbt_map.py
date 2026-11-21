@@ -27,8 +27,12 @@ Usage:
   python3 vbt_map.py              # scrape + serve map on http://localhost:8000
   python3 vbt_map.py --port 8080
   python3 vbt_map.py --no-serve   # only scrape (updates listings.db + listings.csv)
-  python3 vbt_map.py --telegram-chats  # find the chat_id for telegram.conf
+  python3 vbt_map.py --telegram-chats  # find the telegram chat_id for the secrets
   python3 vbt_map.py --test-notify     # send a test message via Signal / Telegram
+  (on the Pi: ./secrets.sh run --test-notify, so the encrypted secrets are available)
+
+Logins and the bot token are in one secrets file (secrets.example.json; on the Pi an encrypted
+systemd credential, edited with ./secrets.sh edit).
 
 No third-party dependencies (stdlib only).
 """
@@ -482,11 +486,41 @@ def scrape_md():
     return list(listings.values())
 
 
+# ---------------------------------------------------------------- secrets (logins, bot token)
+# All secrets are in one JSON file with a section per site / channel (template: secrets.example.json).
+# On the Pi it is a systemd credential, encrypted at rest in /etc/credstore.encrypted/huis-secrets.cred;
+# vbt-map.service has LoadCredentialEncrypted=huis-secrets, so systemd decrypts it into a private
+# in-memory directory ($CREDENTIALS_DIRECTORY) for this process only. Edit it with ./secrets.sh edit.
+# Without $CREDENTIALS_DIRECTORY (local testing) a plain secrets.json next to this file is used.
+SECRETS_NAME = "huis-secrets"
+SECRETS_FILE = os.path.join(HERE, "secrets.json")
+
+
+def secrets_path():
+    creds = os.environ.get("CREDENTIALS_DIRECTORY")
+    if creds and os.path.exists(os.path.join(creds, SECRETS_NAME)):
+        return os.path.join(creds, SECRETS_NAME)
+    return SECRETS_FILE
+
+
+def load_secret(section, required):
+    """One section of the secrets file, or None when it is missing or its `required` field is empty."""
+    path = secrets_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            conf = json.load(f).get(section)
+    except FileNotFoundError:
+        return None
+    except (ValueError, AttributeError) as e:
+        print(f"  secrets: {path} is not valid: {e}")
+        return None
+    return conf if isinstance(conf, dict) and conf.get(required) else None
+
+
 # ---------------------------------------------------------------- Van der Linden: react via the IDD account
 # Logged in, a listing's react form is one button ("Voeg deze woning toe aan mijn IDD account",
-# POST save=1). The server logs in with the credentials in vdl.conf (JSON {"username", "password"},
-# keep it chmod 600) and keeps the session cookies in vdl_cookies.txt.
-VDL_CONF = os.path.join(HERE, "vdl.conf")
+# POST save=1). The server logs in with the "vdl" username/password from the secrets and keeps the
+# session cookies in vdl_cookies.txt (chmod 600).
 VDL_COOKIES = os.path.join(HERE, "vdl_cookies.txt")
 # Without browser-like headers vanderlinden.nl sends an http:// redirect_uri, which the login
 # server (auth.eye-move.nl) rejects with "unauthorized_client".
@@ -539,14 +573,10 @@ def vdl_request(url, data=None, referer=None):
 
 
 def vdl_credentials():
-    try:
-        with open(VDL_CONF, encoding="utf-8") as f:
-            conf = json.load(f)
-        return conf["username"], conf["password"]
-    except FileNotFoundError:
-        raise VdlError(f"not configured: put {{\"username\": ..., \"password\": ...}} in {VDL_CONF}") from None
-    except (ValueError, KeyError) as e:
-        raise VdlError(f"{VDL_CONF} is not valid: {e}") from None
+    conf = load_secret("vdl", "username")
+    if not conf or not conf.get("password"):
+        raise VdlError('not configured: fill in "vdl" username and password with ./secrets.sh edit')
+    return conf["username"], conf["password"]
 
 
 def vdl_login(referer):
@@ -564,7 +594,7 @@ def vdl_login(referer):
     if "auth.eye-move.nl" in url:
         err = re.search(r'class="[^"]*(?:validation-summary-errors|text-danger)[^"]*"[^>]*>(.*?)</', page, re.S)
         msg = html.unescape(re.sub(r"<[^>]+>", "", err.group(1))).strip() if err else ""
-        raise VdlError("login failed" + (f": {msg}" if msg else " (check username/password in vdl.conf)"))
+        raise VdlError("login failed" + (f": {msg}" if msg else " (check the vdl username/password: ./secrets.sh edit)"))
     print("  logged in to Van der Linden (IDD account)")
 
 
@@ -659,17 +689,15 @@ def run_scrape():
 
 
 # ---------------------------------------------------------------- notifications (Signal, Telegram)
-# New listings inside the box are sent to every channel that has a config file; without one it is skipped.
+# New listings inside the box are sent to every channel that is set up in the secrets; others are skipped.
 #
-# signal.conf (JSON): {"account": "+31612345678", "to": "note-to-self", "map_url": "https://..."}
+# "signal": {"account": "+31612345678", "to": "note-to-self", "map_url": "https://..."}
 #   account: the Signal account signal-cli is linked to / registered as
 #   to:      "note-to-self", a phone number, or "group:<base64 group id>"
 #
-# telegram.conf (JSON): {"token": "123456:ABC...", "chat_id": 123456789, "map_url": "https://..."}
-#   token:   from @BotFather; chat_id: run `python3 vbt_map.py --telegram-chats` after messaging the bot
+# "telegram": {"token": "123456:ABC...", "chat_id": 123456789, "map_url": "https://..."}
+#   token:   from @BotFather; chat_id: run `./secrets.sh run --telegram-chats` after messaging the bot
 #   chat_id may also be a list of chat ids (one message to each)
-SIGNAL_CONF = os.path.join(HERE, "signal.conf")
-TELEGRAM_CONF = os.path.join(HERE, "telegram.conf")
 TELEGRAM_API = "https://api.telegram.org/bot{}/{}"
 SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen", "ikw": "ikwilhuren.nu",
                 "md": "mijndak"}
@@ -685,18 +713,6 @@ def notify_message(l, map_url):
     if map_url:
         lines.append(f"Kaart: {map_url}")
     return "\n".join(x for x in lines if x)
-
-
-def load_conf(path, name):
-    """The channel's JSON config, or None when it is not set up (or not valid)."""
-    try:
-        with open(path, encoding="utf-8") as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return None
-    except ValueError as e:
-        print(f"  {name}: {path} is not valid: {e}")
-        return None
 
 
 def send_signal(text, conf):
@@ -736,10 +752,10 @@ def send_telegram(text, conf):
 
 
 def telegram_chats():
-    """Print the chats that recently messaged the bot, to find the chat_id for telegram.conf."""
-    conf = load_conf(TELEGRAM_CONF, "telegram")
-    if not conf or not conf.get("token"):
-        raise SystemExit(f'Put {{"token": "<from @BotFather>"}} in {TELEGRAM_CONF} first')
+    """Print the chats that recently messaged the bot, to find the telegram chat_id for the secrets."""
+    conf = load_secret("telegram", "token")
+    if not conf:
+        raise SystemExit(f'Fill in the "telegram" token (from @BotFather) in the secrets first ({secrets_path()})')
     seen = {}
     for u in telegram_call(conf, "getUpdates"):
         msg = u.get("message") or u.get("channel_post") or u.get("my_chat_member") or {}
@@ -756,17 +772,17 @@ def telegram_chats():
 
 def test_notify():
     """Send a test message to every configured channel."""
-    conf = load_conf(TELEGRAM_CONF, "telegram")
-    if conf:
+    telegram_conf, signal_conf = load_secret("telegram", "token"), load_secret("signal", "account")
+    if telegram_conf:
         send_telegram("✅ Testbericht van de huizenkaart" +
-                      (f"\nKaart: {conf['map_url']}" if conf.get("map_url") else ""), conf)
+                      (f"\nKaart: {telegram_conf['map_url']}" if telegram_conf.get("map_url") else ""),
+                      telegram_conf)
         print("telegram: test message sent")
-    conf = load_conf(SIGNAL_CONF, "signal")
-    if conf:
-        send_signal("✅ Testbericht van de huizenkaart", conf)
+    if signal_conf:
+        send_signal("✅ Testbericht van de huizenkaart", signal_conf)
         print("signal: test message sent")
-    if not (os.path.exists(TELEGRAM_CONF) or os.path.exists(SIGNAL_CONF)):
-        print(f"No channel set up: create {TELEGRAM_CONF} and/or {SIGNAL_CONF}")
+    if not (telegram_conf or signal_conf):
+        print(f'No channel set up: fill in "telegram" and/or "signal" in the secrets ({secrets_path()})')
 
 
 def notify_new(listings):
@@ -774,7 +790,7 @@ def notify_new(listings):
     (signal-cli is slow to start)."""
     if not listings:
         return
-    signal_conf, telegram_conf = load_conf(SIGNAL_CONF, "signal"), load_conf(TELEGRAM_CONF, "telegram")
+    signal_conf, telegram_conf = load_secret("signal", "account"), load_secret("telegram", "token")
 
     def run_signal():
         with signal_lock:
@@ -919,7 +935,7 @@ def main():
     ap.add_argument("--port", type=int, default=8000)
     ap.add_argument("--no-serve", action="store_true")
     ap.add_argument("--telegram-chats", action="store_true",
-                    help="list the chats that messaged the bot (to find chat_id for telegram.conf)")
+                    help="list the chats that messaged the bot (to find the telegram chat_id for the secrets)")
     ap.add_argument("--test-notify", action="store_true",
                     help="send a test message to every configured channel and exit")
     args = ap.parse_args()

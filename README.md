@@ -16,14 +16,53 @@ Runs on a Raspberry Pi 3 (Debian 13, aarch64), reachable over Tailscale as `rasp
 - `tailscale serve --bg 8000` publishes it tailnet-only at https://raspi.tail3ad68b.ts.net/
   (Tailscale Serve had to be enabled once in the tailnet admin).
 
-Files on the Pi that are not in git (all `chmod 600`, gitignored):
+### Secrets
 
-| File | Contents |
-| --- | --- |
-| `vdl.conf` | `{"username": ..., "password": ...}` for the Van der Linden IDD account |
-| `vdl_cookies.txt` | Van der Linden session cookies |
-| `telegram.conf` | `{"token": ..., "chat_id": ..., "map_url": "https://..."}` for the Telegram bot |
-| `signal.conf` | `{"account": "+31...", "to": "note-to-self", "map_url": "https://..."}` |
+All logins and channel settings are in **one JSON file** with a section per site (`vbt`, `vdl`, `nmg`,
+`ikw`, `md`: `username` / `password`) and per channel (`telegram`, `signal`). The template is
+`secrets.example.json`. So far only `vdl` is used by the code; the other logins are stored for later.
+
+On the Pi it is a **systemd credential**, encrypted at rest:
+
+- `/etc/credstore.encrypted/huis-secrets.cred`, encrypted with the Pi's root-only host key
+  (`/var/lib/systemd/credential.secret`; a Pi 3 has no TPM).
+- `vbt-map.service` has `LoadCredentialEncrypted=huis-secrets:/etc/credstore.encrypted/huis-secrets.cred`
+  (drop-in `/etc/systemd/system/vbt-map.service.d/secrets.conf`; the short form without the path does not
+  find the `.cred` file). systemd decrypts it into a private in-memory directory for the service only,
+  and `vbt_map.py` reads it from `$CREDENTIALS_DIRECTORY`.
+- `./secrets.sh init` created the credential once, taking over the old plaintext `vdl.conf`,
+  `telegram.conf` and `signal.conf` (since shredded).
+- This protects against reading the files as `pi`, in backups or by accident. It does not protect against
+  root, or against someone who has the whole SD card (the key is on it too).
+
+#### How to access the passwords
+
+Everything goes through `secrets.sh` on the Pi, which asks for `pi`'s sudo password (decrypting needs root).
+From the laptop, `ssh -t` so sudo and the editor get a terminal:
+
+```sh
+ssh -t raspi 'cd huis-tools && ./secrets.sh show'        # print all secrets
+ssh -t raspi 'cd huis-tools && ./secrets.sh show vdl'    # one section: vbt vdl nmg ikw md telegram signal
+ssh -t raspi 'cd huis-tools && ./secrets.sh edit'        # change or add a password (nano; EDITOR=vi to change)
+ssh -t raspi 'cd huis-tools && ./secrets.sh run --test-notify'     # vbt_map.py CLI commands with the secrets
+ssh -t raspi 'cd huis-tools && ./secrets.sh run --telegram-chats'
+```
+
+- `edit` decrypts into `/dev/shm` (RAM), checks the JSON when you close the editor, encrypts it again,
+  shreds the plain copy and restarts `vbt-map.service` so the server uses the new values.
+  Leave a section's `username` (or the `telegram` token / `signal` account) empty to switch it off.
+- `show` prints to the terminal only; nothing is written to disk.
+- Without `secrets.sh` (it is a thin wrapper):
+  `sudo systemd-creds decrypt --name=huis-secrets /etc/credstore.encrypted/huis-secrets.cred -`.
+- In code: `load_secret("<section>", "<required field>")` in `vbt_map.py` returns the section's dict,
+  or None when it is not filled in.
+- **Keep the passwords in a password manager too.** The `.cred` file can only be decrypted with this Pi's
+  host key, so a new SD card or a reinstall means filling in a fresh `secrets.example.json` and running
+  `./secrets.sh init` again.
+
+Locally (no `$CREDENTIALS_DIRECTORY`) `vbt_map.py` falls back to a plain `secrets.json` (gitignored).
+
+Other files on the Pi that are not in git: `vdl_cookies.txt` (Van der Linden session cookies, `chmod 600`).
 
 ## Van der Linden
 
@@ -92,18 +131,18 @@ Files on the Pi that are not in git (all `chmod 600`, gitignored):
 
 New listings inside the box are sent by a Telegram bot after each scrape (`notify_new` in `vbt_map.py`,
 plain HTTPS to the Bot API, no extra software). Messages from a bot notify like any other chat; a bot
-needs no phone number of its own. Without `telegram.conf` nothing is sent.
+needs no phone number of its own. Without a `telegram` token in the secrets nothing is sent.
 
 - Bot created with @BotFather (`/newbot`), which gives the token.
-- `telegram.conf` on the Pi: `{"token": ..., "chat_id": ..., "map_url": "https://raspi.tail3ad68b.ts.net/"}`
+- `telegram` section of the secrets: `{"token": ..., "chat_id": ..., "map_url": "https://raspi.tail3ad68b.ts.net/"}`
   (`chat_id` may be a list, e.g. for a second person or a group with the bot in it).
-- To find the chat id: send the bot a message, then `python3 vbt_map.py --telegram-chats` on the Pi.
-- `python3 vbt_map.py --test-notify` sends a test message to every configured channel.
+- To find the chat id: send the bot a message, then `./secrets.sh run --telegram-chats` on the Pi.
+- `./secrets.sh run --test-notify` sends a test message to every configured channel.
 
 ## Signal notifications
 
 New listings inside the box are sent with signal-cli after each scrape (`notify_new` in `vbt_map.py`);
-without `signal.conf` nothing is sent.
+without a `signal` account in the secrets nothing is sent.
 
 - signal-cli 0.14.10 is installed in `/opt` (Java 25 from Debian, `openjdk-25-jre-headless`).
 - signal-cli does **not** ship libsignal for Linux aarch64. `libsignal_jni.so` was cross-compiled from

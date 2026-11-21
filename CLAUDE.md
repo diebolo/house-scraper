@@ -38,4 +38,6 @@ Rental listings tracker (see `README.md`): `vbt_map.py` scrapes several rental w
 
 ## Conventions
 
-- Secrets (`vdl.conf`, `vdl_cookies.txt`, `signal.conf`) live only on the Pi and are gitignored.
+- Secrets (site logins, Telegram/Signal) are one JSON file (`secrets.example.json`), on the Pi an
+  encrypted systemd credential edited with `./secrets.sh edit`; read them with `load_secret()`, never
+  from a new plaintext file. `vdl_cookies.txt` lives only on the Pi. All are gitignored.
