@@ -125,6 +125,12 @@
   .controls .row { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
   .controls .label { font-size: var(--fs-xs); text-transform: uppercase; letter-spacing: .06em; color: var(--text-faint);
                      font-weight: 600; width: 62px; flex: none; }
+  #side.collapsed .controls { display: none; }
+  #filtersBtn .badge { min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; background: var(--accent); color: var(--accent-fg);
+                       font-size: 10.5px; font-weight: 700; display: inline-grid; place-items: center; }
+  #filtersBtn .badge:empty { display: none; }
+  #filtersBtn .caret { transition: transform .15s; font-size: 10px; }
+  #side:not(.collapsed) #filtersBtn .caret { transform: rotate(180deg); }
   .linkbtn { background: none; border: 0; padding: 0; color: var(--text-muted); font-size: var(--fs-xs); cursor: pointer; text-decoration: underline; }
 
   .statbar { display: flex; gap: var(--sp-4); padding: var(--sp-2) var(--sp-4); font-size: var(--fs-sm); color: var(--text-muted);
@@ -209,8 +215,15 @@
 
   @media (max-width: 760px) {
     body { flex-direction: column-reverse; }
-    #side { width: 100% !important; max-width: none; min-width: 0; height: 55vh; }
-    #splitter { display: none; }
+    #side { width: 100% !important; max-width: none; min-width: 0; height: var(--side-h, 55vh); min-height: 120px; }
+    #splitter { width: auto; height: 18px; margin: 0; cursor: row-resize; touch-action: none; flex: none;
+                background: var(--surface); border-top: 1px solid var(--border); }
+    #splitter::after { inset: 7px calc(50% - 22px); border-radius: 2px; background: var(--text-faint); }
+    #map { min-height: 80px; }
+    .topbar { padding: var(--sp-2) var(--sp-3); gap: 6px; }
+    .topbar .lbl, .brand .sub { display: none; }
+    .controls { padding: var(--sp-2) var(--sp-3); }
+    .statbar { padding: var(--sp-2) var(--sp-3); gap: var(--sp-3); }
     .card { grid-template-columns: 110px 1fr; }
     .thumb { width: 110px; height: 90px; }
     .legend { display: none; }
@@ -227,7 +240,8 @@
         <div class="sub" id="subtitle">Amsterdam · €764–2000 · 3+ kamers</div>
       </div>
     </div>
-    <button class="btn" id="providersBtn" title="Websites and what they can do">ⓘ Websites</button>
+    <button class="btn" id="filtersBtn" title="Show/hide the filters" aria-expanded="true">☰<span class="lbl"> Filters</span> <span class="badge"></span><span class="caret">▾</span></button>
+    <button class="btn" id="providersBtn" title="Websites and what they can do">ⓘ<span class="lbl"> Websites</span></button>
     <button class="btn" id="editBox" title="Drag the corners of the blue box to change it">✎ Edit box</button>
     <button class="btn" id="resetBox" style="display:none">Reset</button>
     <button class="btn btn-icon" id="refresh" title="Re-scrape all websites now">↻</button>
@@ -386,6 +400,7 @@ function render() {
   const key = $('sort').value, dir = key[0] === '-' ? -1 : 1, k = key.replace('-', '');
   const hideReacted = isOn('hideReacted'), onlyNew = isOn('onlyNew');
   const shown = data.filter(l => sourceShown(l) && !(hideReacted && l.reactedAt) && !(onlyNew && !l.isNew));
+  $('filtersBtn').querySelector('.badge').textContent = (hideReacted + onlyNew + (hiddenSrc.size > 0)) || '';
   const cmp = (a, b) => typeof a[k] === 'string' || typeof b[k] === 'string'
     ? String(a[k] ?? '').localeCompare(String(b[k] ?? '')) : (a[k] ?? 0) - (b[k] ?? 0);
   // new listings first (the date sorts already order by discovery), then the chosen sort
@@ -585,23 +600,43 @@ $('refresh').onclick = async e => {
   } finally { b.disabled = false; b.textContent = '↻'; }
 };
 
-// resizable side panel
+// collapsible filters (collapsed by default on phones)
 (() => {
-  const side = $('side'), sp = $('splitter');
-  const w = Number(pref('ams-sideW'));
-  if (w) document.documentElement.style.setProperty('--side-w', w + 'px');
+  const side = $('side'), btn = $('filtersBtn'), saved = pref('ams-filtersOpen');
+  const set = open => { side.classList.toggle('collapsed', !open); btn.setAttribute('aria-expanded', open); };
+  set(saved === null ? !matchMedia('(max-width: 760px)').matches : saved === '1');
+  btn.onclick = () => { const open = side.classList.contains('collapsed'); set(open); pref('ams-filtersOpen', open ? '1' : '0'); };
+})();
+
+// resizable side panel: width on desktop, height (map/list split) on phones
+(() => {
+  const side = $('side'), sp = $('splitter'), root = document.documentElement.style;
+  const mobile = () => matchMedia('(max-width: 760px)').matches;
+  const w = Number(pref('ams-sideW')), h = Number(pref('ams-sideH'));
+  if (w) root.setProperty('--side-w', w + 'px');
+  if (h) root.setProperty('--side-h', h + 'vh');
   sp.addEventListener('pointerdown', e => {
     e.preventDefault(); sp.setPointerCapture(e.pointerId); sp.classList.add('drag');
-    const move = ev => document.documentElement.style.setProperty('--side-w', Math.round(ev.clientX) + 'px');
+    const vertical = mobile();
+    const move = ev => {
+      if (!vertical) return root.setProperty('--side-w', Math.round(ev.clientX) + 'px');
+      const vh = (innerHeight - ev.clientY) / innerHeight * 100;
+      root.setProperty('--side-h', Math.min(92, Math.max(15, vh)).toFixed(1) + 'vh');
+      map.invalidateSize();
+    };
     const up = () => {
       sp.removeEventListener('pointermove', move); sp.classList.remove('drag');
-      pref('ams-sideW', Math.round(side.getBoundingClientRect().width)); map.invalidateSize();
+      if (vertical) pref('ams-sideH', (side.getBoundingClientRect().height / innerHeight * 100).toFixed(1));
+      else pref('ams-sideW', Math.round(side.getBoundingClientRect().width));
+      map.invalidateSize();
     };
     sp.addEventListener('pointermove', move);
     sp.addEventListener('pointerup', up, { once: true });
   });
   sp.addEventListener('dblclick', () => {
-    document.documentElement.style.removeProperty('--side-w'); pref('ams-sideW', ''); map.invalidateSize();
+    if (mobile()) { root.removeProperty('--side-h'); pref('ams-sideH', ''); }
+    else { root.removeProperty('--side-w'); pref('ams-sideW', ''); }
+    map.invalidateSize();
   });
 })();
 
