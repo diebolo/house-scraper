@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """
-Scrape rental listings from vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen, ikwilhuren.nu
-and mijndak (Regio Amsterdam), track them in a SQLite database, and show them on a map.
+Scrape rental listings from vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen, ikwilhuren.nu,
+mijndak (Regio Amsterdam) and Vesteda, track them in a SQLite database, and show them on a map.
 
 Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API),
 "vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>"),
 "nmg" (nmgwonen.nl/huur, one HTML page; ids stored as "nmg-<url slug>"),
-"ikw" (ikwilhuren.nu, the map's JSON feed of every listing; ids stored as "ikw-<feed id>") and
+"ikw" (ikwilhuren.nu, the map's JSON feed of every listing; ids stored as "ikw-<feed id>"),
+"ves" (vesteda.com, the search page's JSON API; ids stored as "ves-<unit id>") and
 "md" (amsterdam.mijndak.nl, the offer page's OutSystems data action; ids stored as "md-<PublicatieId>";
 with the "md" login in the secrets only the listings we may react to, the logged-in "passend aanbod").
 
@@ -15,7 +16,8 @@ Filters:
   Van der Linden does not list the type, its waiting-list projects and senior homes are skipped;
   NMG Wonen: any type, withdrawn listings are skipped; ikwilhuren.nu: any type, only bedrooms are
   listed, so 2+ bedrooms counts as 3+ rooms and rooms is stored as bedrooms + 1; mijndak: any type,
-  price is the net rent, parking spaces and senior homes are skipped)
+  price is the net rent, parking spaces and senior homes are skipped; Vesteda: any type, bedrooms like
+  ikwilhuren.nu, project pages and 65+ homes are skipped)
   + BBOX (lng/lat box, applied locally): listings outside it are stored and shown
     on the map (faded), but left out of the side list and the CSV
 
@@ -71,7 +73,13 @@ MD_ACTION = "/screenservices/DAKWP/Overzicht/Woningaanbod/DataActionHaalUitgelog
 MD_CSRF = "T6C+9iB49TLra4jEsMeSckDMNhQ="   # OutSystems' fixed token for anonymous users (OutSystems.js)
 MD_REGION = "2"                         # SamenwerkingsverbandId of Regio Amsterdam
 MD_SKIP_DOELGROEP = {"Senioren"}
-SOURCES = ("vbt", "vdl", "nmg", "ikw", "md")
+VES_BASE = "https://www.vesteda.com"
+VES_SEARCH = VES_BASE + "/api/units/search/facet"   # the search page's JSON API (vesteda.apiUrl + /search/facet)
+VES_CENTER = (52.3676, 4.9041)                       # search around Amsterdam centre ...
+VES_RADIUS = 20                                      # ... in km; the city is filtered locally
+# UnitStatus in the site's app.js: 1 ForRent, 2 Rented, 3 RentedWithReservation, 4 Reserved, 5 New
+VES_RENTED = {2, 3, 4}
+SOURCES = ("vbt", "vdl", "nmg", "ikw", "md", "ves")
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "listings.db")
 OUT_CSV = os.path.join(HERE, "listings.csv")
@@ -425,6 +433,54 @@ def scrape_ikw():
           f"{skipped} skipped by the filters")
     return list(listings.values())
 
+def scrape_ves():
+    """Vesteda (vesteda.com/nl/woning-zoeken): the search page's JSON API returns every unit around a point
+    with its coordinates in one POST ("objects"; "complexes" are project pages without a unit, skipped).
+    Units list bedrooms, not rooms."""
+    lat0, lng0 = VES_CENTER
+    data = post_json(VES_SEARCH, {
+        "filters": [], "latitude": lat0, "longitude": lng0, "place": FILTER["city"],
+        "placeObject": {"name": FILTER["city"], "lat": lat0, "lng": lng0, "type": 1}, "placeType": 1,
+        "radius": VES_RADIUS, "sorting": 0, "priceFrom": 500, "priceTo": 9999, "language": "nl"})
+    items = (data.get("results") or {}).get("objects")
+    if not items:
+        raise RuntimeError(f"vesteda: no units returned ({str(data)[:200]})")
+    bbox, listings, outside, skipped = get_bbox(), {}, 0, 0
+    for item in items:
+        price = round(item["priceUnformatted"]) if item.get("priceUnformatted") else None
+        bedrooms = item.get("numberOfBedRooms") or 0
+        rooms = bedrooms + 1 if bedrooms else 0   # a living room plus the bedrooms
+        if (item.get("entitytypeid") != 1 or item.get("onlySixtyFivePlus")
+                or (item.get("city") or "").lower() != FILTER["city"].lower() or rooms < MIN_ROOMS
+                or price is None or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
+            skipped += 1
+            continue
+        lat, lng = item.get("latitude") or None, item.get("longitude") or None
+        if not in_bbox(lat, lng, bbox):
+            outside += 1
+        number = f"{item['houseNumber'] or ''}{(' ' + item['houseNumberAddition']) if item.get('houseNumberAddition') else ''}"
+        url = urllib.parse.urljoin(VES_BASE, item["url"])
+        woning_id = f"ves-{item['id']}"
+        listings[woning_id] = {
+            "woning_id": woning_id,
+            "address": f"{item['street']} {number}".strip() + f", {item['city']}",
+            "price": price,
+            "service_charges": None,   # only on the listing page
+            "rooms": rooms,
+            "surface": item.get("size") or None,
+            # "Verhuurd onder voorbehoud" / "Gereserveerd": a tenant has already been chosen
+            "status": "rentinuse" if item.get("status") in VES_RENTED else "available",
+            "available": None,         # only on the listing page
+            "link": url,
+            "react_link": url,         # "Direct inschrijven" needs a mijn.vesteda.com login
+            "image": item.get("imageBig") or item.get("imageSmall") or None,
+            "lat": lat,
+            "lng": lng,
+        }
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
 # ---------------------------------------------------------------- session cookies (all sites, one file)
 # The logged-in sessions (Van der Linden IDD account, mijndak) share one cookie jar, saved in cookies.txt
 # (chmod 600, only on the Pi). The old per-site files are taken over once and then removed.
@@ -705,7 +761,7 @@ def vdl_react(woning_id):
 
 SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden.nl", scrape_vdl),
             "nmg": ("nmgwonen.nl", scrape_nmg), "ikw": ("ikwilhuren.nu", scrape_ikw),
-            "md": ("amsterdam.mijndak.nl", scrape_md)}
+            "md": ("amsterdam.mijndak.nl", scrape_md), "ves": ("vesteda.com", scrape_ves)}
 
 
 def store(source, listings):
@@ -786,7 +842,7 @@ def run_scrape():
 #   chat_id may also be a list of chat ids (one message to each)
 TELEGRAM_API = "https://api.telegram.org/bot{}/{}"
 SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen", "ikw": "ikwilhuren.nu",
-                "md": "mijndak"}
+                "md": "mijndak", "ves": "Vesteda"}
 signal_lock = threading.Lock()
 telegram_lock = threading.Lock()
 

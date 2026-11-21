@@ -1,7 +1,7 @@
 # Huis tools
 
 Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen,
-ikwilhuren.nu and mijndak (Regio Amsterdam), keeps every listing in `listings.db`, and shows them on a map, **Amscanner** (`vbt_map.py` + `map.html`).
+ikwilhuren.nu, mijndak (Regio Amsterdam) and Vesteda, keeps every listing in `listings.db`, and shows them on a map, **Amscanner** (`vbt_map.py` + `map.html`).
 
 ## The map
 
@@ -9,7 +9,7 @@ ikwilhuren.nu and mijndak (Regio Amsterdam), keeps every listing in `listings.db
 - Sort by discovery date (newest / oldest first), price, rooms or m². Filter on website (chips, multi-select,
   double-click a chip to show only that one), "Only new" and "Hide reacted". Filters are remembered per browser.
 - Pin colour = website: vb&t dark blue, Van der Linden orange, NMG Wonen purple, ikwilhuren.nu light blue,
-  mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
+  Vesteda green, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
   have a red ring, rented ones are struck through, "onder optie" has a dashed border, outside the box is faded.
 - "ⓘ Websites" lists every website with its listings count, last successful scrape and what it can do
   (instant react, reacted synced, queue position, login needed). The capabilities are in `SOURCE` in `map.html`.
@@ -120,6 +120,24 @@ are taken over and removed the first time a session is saved.
 - Labels: `Te huur` → available; `Verhuurd`, `Verhuurd onder voorbehoud` and `Gereserveerd` → rented
   (a tenant has already been chosen, so there is no "option" state).
 - Reacting needs a login on ikwilhuren.nu, so the map links to the listing page.
+
+## Vesteda
+
+- The search page (`/nl/woning-zoeken`) is a Vue app that POSTs its filter to `/api/units/search/facet`
+  (`vesteda.apiUrl` in the page + the path in `app.js`). Body: `place`, `placeObject` / `latitude` /
+  `longitude`, `placeType: 1` (location), `radius` (km, max 200), `priceFrom` / `priceTo`, `filters` (facet
+  ids, e.g. 6873 = 2 bedrooms), `sorting`, `language`. The answer has every matching unit with its
+  coordinates in one go (no paging), so `scrape_ves()` asks for everything within 20 km of the centre and
+  filters locally. Ids are stored as `ves-<unit id>`.
+- `results.objects` are units; `results.complexes` are project pages without a unit or price (skipped).
+  65+ units (`onlySixtyFivePlus`) are skipped. Any property type is kept.
+- Units list bedrooms (`numberOfBedRooms`), like ikwilhuren.nu: 2+ bedrooms counts as 3+ rooms and
+  `rooms` is stored as bedrooms + 1. Service charges and the available date are only on the listing page,
+  so they are left empty.
+- `status` (`UnitStatus` in `app.js`): 1 For rent and 5 New → available; 2 Verhuurd, 3 Verhuurd onder
+  voorbehoud, 4 Gereserveerd → rented.
+- Reacting ("Direct inschrijven" on the listing page) needs a login on mijn.vesteda.com, so the map links
+  to the listing page.
 
 ## mijndak (Regio Amsterdam)
 

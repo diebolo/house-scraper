@@ -14,6 +14,7 @@
     --src-vdl: #f76707;      --src-vdl-fg: #fff;
     --src-nmg: #7048e8;      --src-nmg-fg: #fff;
     --src-ikw: #74c0fc;      --src-ikw-fg: #0b3a5b;
+    --src-ves: #2b8a3e;      --src-ves-fg: #fff;
     --src-md-social: #f2c230; --src-md-social-fg: #3d2e00;
     --src-md-free: #ffffff;  --src-md-free-fg: #343a40;
     --reacted: #adb5bd;      --reacted-fg: #fff;
@@ -100,6 +101,7 @@
   .src-vdl { --bg-src: var(--src-vdl); --fg-src: var(--src-vdl-fg); --dot: var(--src-vdl); }
   .src-nmg { --bg-src: var(--src-nmg); --fg-src: var(--src-nmg-fg); --dot: var(--src-nmg); }
   .src-ikw { --bg-src: var(--src-ikw); --fg-src: var(--src-ikw-fg); --dot: var(--src-ikw); }
+  .src-ves { --bg-src: var(--src-ves); --fg-src: var(--src-ves-fg); --dot: var(--src-ves); }
   .src-md-social { --bg-src: var(--src-md-social); --fg-src: var(--src-md-social-fg); --dot: var(--src-md-social); }
   .src-md-free { --bg-src: var(--src-md-free); --fg-src: var(--src-md-free-fg); --dot: #868e96; }
   .src-other { --bg-src: #495057; --fg-src: #fff; --dot: #495057; }
@@ -264,17 +266,20 @@
 </dialog>
 <script>
 // ---------------------------------------------------------------- websites ("sources")
-// cls: colour class (see .src-* in the CSS). caps: shown in the Websites panel.
+// cls: colour class (see .src-* in the CSS). caps: shown in the Websites panel (docs: set by hand when
+// the site's README section is complete).
 const SOURCE = {
-  vbt: { name: 'vb&amp;t', cls: 'src-vbt', caps: { instant: false, synced: 'userscript', position: false, login: false },
+  vbt: { name: 'vb&amp;t', cls: 'src-vbt', caps: { instant: false, synced: 'userscript', position: false, login: false, docs: false },
          react: 'Opens the react form (it has a captcha). The vbt-reageer userscript fills it in and marks the listing reacted after you submit.' },
-  vdl: { name: 'Van der Linden', cls: 'src-vdl', caps: { instant: true, synced: true, position: false, login: false },
+  vdl: { name: 'Van der Linden', cls: 'src-vdl', caps: { instant: true, synced: true, position: false, login: false, docs: false },
          react: 'One click: the Pi reacts with your IDD account, also from the phone and with Ctrl + drag.' },
-  nmg: { name: 'NMG Wonen', cls: 'src-nmg', caps: { instant: false, synced: false, position: false, login: true },
+  nmg: { name: 'NMG Wonen', cls: 'src-nmg', caps: { instant: false, synced: false, position: false, login: true, docs: false },
          react: 'Opens the react form on mijnklantdossier.nl; needs a login there. Mark it reacted yourself.' },
-  ikw: { name: 'ikwilhuren.nu', cls: 'src-ikw', caps: { instant: false, synced: false, position: false, login: true },
+  ikw: { name: 'ikwilhuren.nu', cls: 'src-ikw', caps: { instant: false, synced: false, position: false, login: true, docs: false },
          react: 'Opens the listing; reacting needs an ikwilhuren.nu login. Mark it reacted yourself.' },
-  md:  { name: 'mijndak', cls: 'src-md-social', caps: { instant: false, synced: true, position: true, login: true },
+  ves: { name: 'Vesteda', cls: 'src-ves', caps: { instant: false, synced: false, position: false, login: true, docs: false },
+         react: 'Opens the listing; "Direct inschrijven" needs a mijn.vesteda.com login. Mark it reacted yourself.' },
+  md:  { name: 'mijndak', cls: 'src-md-social', caps: { instant: false, synced: true, position: true, login: true, docs: false },
          react: 'Opens the listing; reacting needs a WoningNet login. Only listings we may react to are scraped; ' +
                 'reactions and the queue position are read back from the site. Gold = social housing, white = middenhuur / vrije sector.' },
 };
@@ -473,12 +478,13 @@ function renderProviders() {
       ${cell(p.caps.synced, 'automatic', 'mark by hand')}
       ${cell(p.caps.position)}
       ${p.caps.login ? '<td class="c">yes</td>' : `<td class="c no">no${s === 'vbt' ? '<small>captcha</small>' : s === 'vdl' ? '<small>Pi logs in</small>' : ''}</td>`}
+      ${cell(p.caps.docs)}
       <td class="c" title="${esc(info.lastScrape || '')}">${info.lastScrape ? ago(info.lastScrape) : '<span class="no">never</span>'}</td>
     </tr>`;
   }).join('');
   $('providersBody').innerHTML = `<table class="caps"><thead><tr>
       <th>Website</th><th class="c">Listings</th><th class="c">Instant react</th><th class="c">Reacted synced</th>
-      <th class="c">Queue position</th><th class="c">Login to react</th><th class="c">Last scrape</th></tr></thead>
+      <th class="c">Queue position</th><th class="c">Login to react</th><th class="c">Docs complete</th><th class="c">Last scrape</th></tr></thead>
     <tbody>${rows}</tbody></table>`;
 }
 $('providersBtn').onclick = () => { renderProviders(); $('providers').showModal(); };
