@@ -32,6 +32,8 @@ Usage:
   python3 vbt_map.py --no-serve   # only scrape (updates listings.db + listings.csv)
   python3 vbt_map.py --telegram-chats  # find the telegram chat_id for the secrets
   python3 vbt_map.py --test-notify     # send a test message via Signal / Telegram
+  python3 vbt_map.py --mail-dump 'FROM "x@y.nl"'  # show the newest matching email and its links
+  python3 vbt_map.py --vbt-accept     # log in to vb&t, show the accept buttons (--really clicks)
   (on the Pi: ./secrets.sh run --test-notify, so the encrypted secrets are available)
 
 Logins and the bot token are in one secrets file (secrets.example.json; on the Pi an encrypted
@@ -41,7 +43,11 @@ No third-party dependencies (stdlib only).
 """
 import argparse
 import csv
+import email
+import email.policy
 import html
+import html.parser
+import imaplib
 import json
 import os
 import re
@@ -677,7 +683,7 @@ def load_secret(section, required):
 # session cookies in the shared cookies.txt (chmod 600).
 # Without browser-like headers vanderlinden.nl sends an http:// redirect_uri, which the login
 # server (auth.eye-move.nl) rejects with "unauthorized_client".
-VDL_HEADERS = {
+BROWSER_HEADERS = {
     "User-Agent": "Mozilla/5.0 (X11; Linux aarch64) AppleWebKit/537.36 (KHTML, like Gecko) "
                   "Chrome/140.0.0.0 Safari/537.36",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
@@ -696,10 +702,10 @@ class VdlError(Exception):
     pass
 
 
-def vdl_request(url, data=None, referer=None):
+def browser_request(url, data=None, referer=None):
     """GET (or POST form data) with the session cookies; returns (final_url, html)."""
     op = session_opener()
-    headers = dict(VDL_HEADERS, **({"Referer": referer} if referer else {}))
+    headers = dict(BROWSER_HEADERS, **({"Referer": referer} if referer else {}))
     body = urllib.parse.urlencode(data).encode() if data is not None else None
     if body is not None:
         headers["Content-Type"] = "application/x-www-form-urlencoded"
@@ -718,7 +724,7 @@ def vdl_credentials():
 
 def vdl_login(referer):
     username, password = vdl_credentials()
-    url, page = vdl_request(VDL_BASE + "/auth/connect/", referer=referer)
+    url, page = browser_request(VDL_BASE + "/auth/connect/", referer=referer)
     if "auth.eye-move.nl" not in url:
         return  # the login server still knew us and sent us straight back
     form = re.search(r'<form action="" method="post">(.*?)</form>', page, re.S)
@@ -727,7 +733,7 @@ def vdl_login(referer):
     fields = dict(re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form.group(1)))
     fields = {k: html.unescape(v) for k, v in fields.items()}
     fields.update({"InputModel.Username": username, "InputModel.Password": password})
-    url, page = vdl_request(url, data=fields, referer=url)
+    url, page = browser_request(url, data=fields, referer=url)
     if "auth.eye-move.nl" in url:
         err = re.search(r'class="[^"]*(?:validation-summary-errors|text-danger)[^"]*"[^>]*>(.*?)</', page, re.S)
         msg = html.unescape(re.sub(r"<[^>]+>", "", err.group(1))).strip() if err else ""
@@ -743,20 +749,241 @@ def vdl_react(woning_id):
         raise VdlError(f"unknown Van der Linden listing {woning_id}")
     url = row["link"]
     with vdl_lock:
-        _, page = vdl_request(url)
+        _, page = browser_request(url)
         if VDL_LOGGED_OUT in page:
             vdl_login(url)
-            _, page = vdl_request(url)
+            _, page = browser_request(url)
             if VDL_LOGGED_OUT in page:
                 raise VdlError("still not logged in after logging in")
         if not VDL_ADD_BUTTON.search(page):
             return "already in your IDD account (no add button)"
-        _, page = vdl_request(url, data={"save": "1"}, referer=url)
+        _, page = browser_request(url, data={"save": "1"}, referer=url)
         if VDL_LOGGED_OUT in page:
             raise VdlError("logged out while reacting")
         if VDL_ADD_BUTTON.search(page):
             raise VdlError("the add button is still there after submitting; check the listing page")
         return "added to your IDD account"
+
+
+# ---------------------------------------------------------------- vb&t: accept a candidacy (from an email)
+# When we are a selected candidate, vb&t mails "Ben je nog steeds geïnteresseerd in <street> te <city>?"
+# with a link to the dossier page, where each candidacy has "accepteren" / "afwijzen" buttons.
+# The dossier logs in at auth.eye-move.nl (as Van der Linden, tenant VBTH) with the "vbt" username/password
+# from the secrets; the login ends in a form_post page (code + id_token) that a browser submits by script,
+# so vbt_login() posts it itself. The page is ASP.NET WebForms: the accept button is a submit button or a
+# __doPostBack link, sent back with the form's hidden fields (__VIEWSTATE, __EVENTVALIDATION, ...).
+# The page before and after clicking is saved as vbt_options*.html (gitignored) to debug a changed layout.
+VBT_DOSSIER = "https://vbth.eye-move.nl/dossier/HuizenLijstKoopHuur.aspx"
+VBT_HOST = "vbth.eye-move.nl"
+VBT_ACCEPT = re.compile(r"accept", re.I)
+VBT_REJECT = re.compile(r"afwijz|weiger|reject|declin", re.I)
+POSTBACK = re.compile(r"""(?:__doPostBack\(|WebForm_PostBackOptions\()\s*['"]([^'"]+)['"]\s*,\s*['"]([^'"]*)['"]""")
+vbt_lock = threading.Lock()
+
+
+class VbtError(Exception):
+    pass
+
+
+class PageParser(html.parser.HTMLParser):
+    """Forms, their fields and the clickable elements (buttons, links) of a page."""
+    CLICKABLE = {"button", "a"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.forms, self.fields, self.clicks = [], [], []
+        self.open, self.select = None, None
+
+    def handle_starttag(self, tag, attrs):
+        a = {k: (v if v is not None else "") for k, v in attrs}
+        if tag == "form":
+            self.forms.append({"action": a.get("action", ""), "method": a.get("method", "get").lower()})
+            return
+        form = len(self.forms) - 1
+        if tag == "input":
+            t = a.get("type", "text").lower()
+            el = {"form": form, "tag": tag, "type": t, "name": a.get("name"), "value": a.get("value", ""),
+                  "checked": "checked" in a, "attrs": a, "label": a.get("value", "")}
+            if t in ("submit", "button", "image"):
+                self.click(el)
+            else:
+                self.fields.append(el)
+        elif tag in ("textarea", "select"):
+            el = {"form": form, "tag": tag, "type": tag, "name": a.get("name"), "value": "", "checked": True}
+            self.fields.append(el)
+            self.select = el
+        elif tag == "option" and self.select is not None:
+            if "selected" in a or not self.select.get("has_option"):
+                self.select["value"] = a.get("value", "")
+                self.select["has_option"] = True
+        elif tag in self.CLICKABLE:
+            self.open = {"form": form, "tag": tag, "type": a.get("type", "submit").lower(), "name": a.get("name"),
+                         "value": a.get("value", ""), "attrs": a, "label": ""}
+
+    def handle_endtag(self, tag):
+        if tag in ("select", "textarea"):
+            self.select = None
+        if self.open and tag == self.open["tag"]:
+            self.click(self.open)
+            self.open = None
+
+    def handle_data(self, data):
+        if self.open:
+            self.open["label"] += data
+        elif self.select and self.select["tag"] == "textarea":
+            self.select["value"] += data
+
+    def click(self, el):
+        a = el["attrs"]
+        pb = POSTBACK.search(a.get("href", "") + " " + a.get("onclick", ""))
+        el["postback"] = pb.groups() if pb else None
+        el["label"] = " ".join(el["label"].split())
+        self.clicks.append(el)
+
+
+def vbt_get(url, data=None, referer=None):
+    """browser_request that also submits auth.eye-move.nl's form_post page back to vb&t (as its script would)."""
+    url, page = browser_request(url, data=data, referer=referer)
+    for _ in range(3):
+        # IdentityServer writes this page with single quotes: <form method='post' action='https://...'>
+        form = re.search(r'<form[^>]*action=["\'](https://' + re.escape(VBT_HOST) + r'/[^"\']*)["\'][^>]*>(.*?)</form>',
+                         page, re.S | re.I)
+        if not form or "id_token" not in form.group(2):
+            break
+        fields = {html.unescape(k): html.unescape(v) for k, v in
+                  re.findall(r'<input[^>]*name=["\']([^"\']+)["\'][^>]*value=["\']([^"\']*)["\']', form.group(2))}
+        url, page = browser_request(html.unescape(form.group(1)), data=fields, referer=url)
+    return url, page
+
+
+def vbt_logged_out(url):
+    u = urllib.parse.urlparse(url)
+    return u.hostname != VBT_HOST or u.path.lower().startswith("/login")
+
+
+def vbt_login(url, page):
+    """Log in on the auth.eye-move.nl page we were sent to; returns the (url, page) we end up on."""
+    conf = load_secret("vbt", "username")
+    if not conf or not conf.get("password"):
+        raise VbtError('not configured: fill in "vbt" username and password with ./secrets.sh edit')
+    form = re.search(r'<form action="" method="post">(.*?)</form>', page, re.S)
+    if "auth.eye-move.nl" not in url or not form:
+        raise VbtError(f"login page not recognised ({url})")
+    fields = {k: html.unescape(v) for k, v in
+              re.findall(r'<input[^>]*name="([^"]+)"[^>]*value="([^"]*)"', form.group(1))}
+    fields.update({"InputModel.Username": conf["username"], "InputModel.Password": conf["password"]})
+    url, page = vbt_get(url, data=fields, referer=url)
+    if vbt_logged_out(url):
+        err = re.search(r'class="[^"]*(?:validation-summary-errors|text-danger)[^"]*"[^>]*>(.*?)</', page, re.S)
+        msg = html.unescape(re.sub(r"<[^>]+>", "", err.group(1))).strip() if err else ""
+        raise VbtError("login failed" + (f": {msg}" if msg else f" (ended on {url}; check the vbt login)"))
+    print("  logged in to vb&t")
+    return url, page
+
+
+def save_debug(name, page):
+    old = os.umask(0o077)
+    try:
+        with open(os.path.join(HERE, name), "w", encoding="utf-8") as f:
+            f.write(page)
+    finally:
+        os.umask(old)
+
+
+def vbt_dossier(url=VBT_DOSSIER):
+    url, page = vbt_get(url)
+    if vbt_logged_out(url):
+        url, page = vbt_login(url, page)
+        if urllib.parse.urlparse(url).path.lower() != urllib.parse.urlparse(VBT_DOSSIER).path.lower():
+            url, page = vbt_get(VBT_DOSSIER)
+        if vbt_logged_out(url):
+            raise VbtError(f"still not logged in after logging in ({url})")
+    return url, page
+
+
+def vbt_accept_buttons(page):
+    p = PageParser()
+    p.feed(page)
+    buttons = [c for c in p.clicks
+               if VBT_ACCEPT.search(" ".join((c["label"], c["value"], c["name"] or "", c["attrs"].get("id", ""))))
+               and not VBT_REJECT.search(c["label"] + " " + c["value"])]
+    return p, buttons
+
+
+def submit_click(p, button, url):
+    """The form data a browser posts when `button` is clicked; returns (action url, data)."""
+    form = p.forms[button["form"]] if button["form"] >= 0 else None
+    if form is None:
+        raise VbtError("the accept button is not inside a form")
+    data = []
+    for f in p.fields:
+        if f["form"] != button["form"] or not f["name"] or f["type"] in ("file", "reset"):
+            continue
+        if f["type"] in ("checkbox", "radio") and not f["checked"]:
+            continue
+        data.append((f["name"], f["value"]))
+    if button["postback"]:
+        target, arg = button["postback"]
+        data = [(k, v) for k, v in data if k not in ("__EVENTTARGET", "__EVENTARGUMENT")]
+        data += [("__EVENTTARGET", target), ("__EVENTARGUMENT", arg)]
+    elif button["tag"] == "a":
+        raise VbtError(f"the accept link is not a postback ({button['attrs'].get('href')})")
+    elif button["name"]:
+        if button["type"] == "image":
+            data += [(button["name"] + ".x", "1"), (button["name"] + ".y", "1")]
+        else:
+            data.append((button["name"], button["value"]))
+    action = urllib.parse.urljoin(url, html.unescape(form["action"]) or url)
+    return action, data
+
+
+def vbt_accept(url=VBT_DOSSIER, dry_run=False):
+    """Click every "accepteren" button on the dossier page (we only react to homes we want, so any
+    candidacy may be accepted), including a confirmation step's new one. Returns a message."""
+    with vbt_lock:
+        url, page = vbt_dossier(url.split("#")[0])
+        save_debug("vbt_options.html", page)
+        p, buttons = vbt_accept_buttons(page)
+        if not buttons:
+            raise VbtError("no accept button on the dossier page (already answered, or the layout changed: "
+                           "see vbt_options.html)")
+        if dry_run:
+            return "would click " + ", ".join(vbt_button_name(b) for b in buttons)
+        clicked = []
+        for _ in range(5):
+            button = buttons[0]
+            action, data = submit_click(p, button, url)
+            url, page = vbt_get(action, data=data, referer=url)  # data: list of pairs (keeps duplicate names)
+            save_debug("vbt_options_after.html", page)
+            clicked.append(vbt_button_name(button))
+            if vbt_logged_out(url):
+                raise VbtError("logged out while accepting")
+            p, buttons = vbt_accept_buttons(page)
+            if any(vbt_same_button(b, button) for b in buttons):
+                raise VbtError(f"clicked {', '.join(clicked)}, but that button is still there; check the dossier")
+            if not buttons:
+                return "geaccepteerd (" + ", then ".join(clicked) + ")"
+        raise VbtError(f"clicked {', '.join(clicked)}, but there are still accept buttons; check the dossier")
+
+
+def vbt_button_name(b):
+    return f"'{b['label'] or b['value']}'"
+
+
+def vbt_same_button(a, b):
+    return (a["postback"], a["name"], a["label"]) == (b["postback"], b["name"], b["label"])
+
+
+def vbt_interest_mail(msg):
+    """Mail rule action for "Ben je nog steeds geïnteresseerd in <street> te <city>?"."""
+    # Only ever open vb&t's own dossier page, whatever the email links to
+    link = next((u for u in mail_links(msg) if urllib.parse.urlparse(u).hostname == VBT_HOST
+                 and "/dossier/" in u.lower()), VBT_DOSSIER)
+    try:
+        result = "✅ " + vbt_accept(link)
+    except (VbtError, OSError) as e:
+        result = f"❌ niet geaccepteerd: {e}\nDoe het zelf"
+    return f"{result}\n{link}"
 
 
 SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden.nl", scrape_vdl),
@@ -964,6 +1191,193 @@ def notify_new(listings):
         threading.Thread(target=run_telegram, daemon=True).start()
 
 
+# ---------------------------------------------------------------- mail: act on incoming emails (IMAP IDLE)
+# The server keeps one IMAP connection to the mailbox in the "mail" secrets section and waits with IDLE,
+# so the mail server pushes new mail within seconds:
+#   "mail": {"username": "you@gmail.com", "password": "<16-letter app password>",
+#            "host": "imap.gmail.com", "folder": "INBOX"}
+# Gmail needs 2-step verification and an app password (myaccount.google.com/apppasswords).
+# Each new message is matched against MAIL_RULES; a matching rule's action runs and the result goes to
+# Telegram. Messages are fetched with BODY.PEEK, so they stay unread. The highest UID handled is kept in
+# settings (key "mail_uid"); the very first run only records the current UID (old mail is not handled).
+MAIL_IDLE_SECONDS = 5 * 60    # re-check this often even without a push (Gmail drops an IDLE after ~29 min)
+MAIL_RULES = [
+    # {"name": ..., "from": sender substring, "subject": regex, "body": substring, "action": func(msg) -> str}
+    # The vb&t mails reach Gmail forwarded from another address, so match on subject and body, not sender
+    {"name": "vb&t: nog interesse?", "subject": r"Ben je nog steeds ge.nteresseerd in",
+     "body": "vbtverhuurmakelaars", "action": lambda msg: vbt_interest_mail(msg)},
+]
+
+
+def mail_text(msg):
+    """The text of an email: its plain-text part, else the HTML part (tags kept, so links can be found)."""
+    part = msg.get_body(preferencelist=("plain", "html"))
+    return part.get_content() if part else ""
+
+
+def mail_links(msg):
+    """Every href in the HTML part (or URL in the text part), unescaped, in order."""
+    part = msg.get_body(preferencelist=("html", "plain"))
+    body = part.get_content() if part else ""
+    if part and part.get_content_type() == "text/html":
+        return [html.unescape(u) for u in re.findall(r'href=["\']([^"\']+)', body, re.I)]
+    return re.findall(r'https?://[^\s<>"\']+', body)
+
+
+def mail_rule(msg):
+    sender, subject = str(msg.get("From", "")).lower(), str(msg.get("Subject", ""))
+    for rule in MAIL_RULES:
+        if rule.get("from") and rule["from"].lower() not in sender:
+            continue
+        if rule.get("subject") and not re.search(rule["subject"], subject, re.I):
+            continue
+        if rule.get("body") and rule["body"].lower() not in mail_text(msg).lower():
+            continue
+        return rule
+    return None
+
+
+def mail_handle(msg):
+    rule = mail_rule(msg)
+    subject = str(msg.get("Subject", ""))
+    print(f"  mail: {msg.get('From')} - {subject}" + (f" -> {rule['name']}" if rule else ""))
+    if not rule:
+        return
+    try:
+        result = rule["action"](msg)
+    except Exception as e:  # noqa: BLE001
+        result = f"❌ mislukt: {e}"
+    print(f"  mail: {rule['name']}: {result}")
+    conf = load_secret("telegram", "token")
+    if conf:
+        try:
+            send_telegram(f"📧 {rule['name']}: {subject}\n{result}", conf)
+        except Exception as e:  # noqa: BLE001
+            print(f"  mail: telegram failed: {e}")
+
+
+def mail_state():
+    with db() as con:
+        row = con.execute("SELECT value FROM settings WHERE key='mail_uid'").fetchone()
+    return json.loads(row["value"]) if row else None
+
+
+def set_mail_state(state):
+    with db_lock, db() as con:
+        con.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('mail_uid', ?)", (json.dumps(state),))
+
+
+def mail_process(M):
+    """Handle the messages that arrived since the last call."""
+    validity = int(M.untagged_responses.get("UIDVALIDITY", [b"0"])[-1])
+    state = mail_state()
+    if not state or state["validity"] != validity:  # first run, or the folder was rebuilt: baseline
+        typ, data = M.uid("search", None, "ALL")
+        uids = [int(u) for u in data[0].split()] if typ == "OK" else []
+        set_mail_state({"validity": validity, "uid": max(uids, default=0)})
+        print(f"  mail: baseline at UID {max(uids, default=0)}")
+        return
+    typ, data = M.uid("search", None, f"UID {state['uid'] + 1}:*")
+    # "N:*" also returns the newest message when its UID is below N, so filter
+    for uid in sorted(u for u in map(int, data[0].split()) if u > state["uid"]):
+        typ, data = M.uid("fetch", str(uid), "(BODY.PEEK[])")
+        raw = next((d[1] for d in data if isinstance(d, tuple)), None)
+        if raw:
+            mail_handle(email.message_from_bytes(raw, policy=email.policy.default))
+        state["uid"] = uid
+        set_mail_state(state)
+
+
+def mail_idle(M, seconds):
+    """IDLE until the server reports new mail or `seconds` pass, then end the IDLE (the caller checks for
+    new mail either way, so a push Gmail fails to send costs at most `seconds`). Returns True if pushed.
+    imaplib only has idle() from Python 3.14 on; the Pi has 3.13, so speak the protocol directly."""
+    def line():
+        l = M.readline()
+        if not l:  # imaplib's readline returns b"" at EOF instead of raising
+            raise imaplib.IMAP4.abort("connection closed")
+        return l
+
+    tag = M._new_tag()
+    M.send(tag + b" IDLE\r\n")
+    l = line()
+    if not l.startswith(b"+"):
+        raise imaplib.IMAP4.error(f"IDLE refused: {l!r}")
+    pushed = False
+    M.sock.settimeout(seconds)
+    try:
+        while b"EXISTS" not in line():  # "* 12 EXISTS" = new mail; skip "* OK still here" etc.
+            pass
+        pushed = True
+    except TimeoutError:
+        # A timed-out socket file refuses further reads; the TLS socket itself is fine, so make a new file
+        M.file = M.sock.makefile("rb")
+    M.sock.settimeout(60)
+    M.send(b"DONE\r\n")
+    while not (l := line()).startswith(tag):
+        pass
+    if b" OK" not in l:
+        raise imaplib.IMAP4.error(f"IDLE ended with {l!r}")
+    return pushed
+
+
+def mail_watch():
+    """Run forever (in a thread): connect, handle new mail, IDLE, repeat."""
+    conf = load_secret("mail", "password")
+    if not conf:
+        print('  mail: not watching (no "mail" section with a password in the secrets)')
+        return
+    wait = 10
+    while True:
+        M = None
+        try:
+            M = imaplib.IMAP4_SSL(conf.get("host", "imap.gmail.com"), timeout=60)
+            M.login(conf["username"], conf["password"])
+            # Read-write: Gmail did not push new mail to a read-only (EXAMINE) IDLE. BODY.PEEK keeps it unread.
+            M.select(conf.get("folder", "INBOX"))
+            if wait:
+                print(f"  mail: watching {conf['username']} {conf.get('folder', 'INBOX')} (IDLE)")
+            wait = 0
+            while True:
+                mail_process(M)
+                if mail_idle(M, MAIL_IDLE_SECONDS):
+                    print("  mail: new mail pushed")
+                M.noop()
+        except (OSError, imaplib.IMAP4.error) as e:
+            wait = min(max(wait * 2, 10), 600)
+            print(f"  mail: {e!r}; reconnecting in {wait}s")
+            time.sleep(wait)
+        finally:
+            if M is not None:
+                try:
+                    M.shutdown()
+                except OSError:
+                    pass
+
+
+def mail_dump(search):
+    """Print the newest message matching an IMAP search (e.g. 'FROM "x@y.nl"') with its links."""
+    conf = load_secret("mail", "password")
+    if not conf:
+        raise SystemExit(f'Fill in the "mail" section in the secrets first ({secrets_path()})')
+    M = imaplib.IMAP4_SSL(conf.get("host", "imap.gmail.com"), timeout=60)
+    M.login(conf["username"], conf["password"])
+    M.select(conf.get("folder", "INBOX"), readonly=True)
+    typ, data = M.uid("search", None, search)
+    uids = data[0].split() if typ == "OK" else []
+    if not uids:
+        raise SystemExit(f"No message matches {search}")
+    typ, data = M.uid("fetch", uids[-1], "(BODY.PEEK[])")
+    msg = email.message_from_bytes(next(d[1] for d in data if isinstance(d, tuple)), policy=email.policy.default)
+    print(f"From: {msg['From']}\nSubject: {msg['Subject']}\nDate: {msg['Date']}\n")
+    print(mail_text(msg))
+    print("\nLinks:")
+    for u in mail_links(msg):
+        print(" ", u)
+    print("Rule:", (mail_rule(msg) or {}).get("name"))
+    M.logout()
+
+
 def listings_payload():
     bbox = get_bbox()
     cutoff = (datetime.now() - timedelta(hours=NEW_HOURS)).strftime("%Y-%m-%d %H:%M:%S")
@@ -1087,13 +1501,22 @@ def main():
                     help="list the chats that messaged the bot (to find the telegram chat_id for the secrets)")
     ap.add_argument("--test-notify", action="store_true",
                     help="send a test message to every configured channel and exit")
+    ap.add_argument("--vbt-accept", action="store_true",
+                    help="log in to vb&t and show which accept buttons would be clicked; add --really to click them")
+    ap.add_argument("--really", action="store_true", help="with --vbt-accept: actually click")
+    ap.add_argument("--mail-dump", metavar="SEARCH",
+                    help="print the newest email matching an IMAP search, e.g. 'FROM \"x@y.nl\"', and exit")
     args = ap.parse_args()
     try:
         if args.telegram_chats:
             return telegram_chats()
         if args.test_notify:
             return test_notify()
-    except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
+        if args.mail_dump:
+            return mail_dump(args.mail_dump)
+        if args.vbt_accept:
+            return print(vbt_accept(dry_run=not args.really))
+    except (RuntimeError, OSError, subprocess.CalledProcessError, VbtError) as e:
         raise SystemExit(f"Failed: {getattr(e, 'stderr', None) or e}") from None
     init_db()
     try:
@@ -1102,6 +1525,7 @@ def main():
         print(f"Scrape incomplete: {e}")
     if args.no_serve:
         return
+    threading.Thread(target=mail_watch, daemon=True).start()
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Map running at http://{args.host}:{args.port}  (Ctrl+C to stop)", flush=True)
     try:

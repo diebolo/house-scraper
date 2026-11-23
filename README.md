@@ -23,7 +23,8 @@ Runs on a Raspberry Pi 3 (Debian 13, aarch64), reachable over Tailscale as `rasp
 - `vbt-map.service` (systemd) runs `vbt_map.py --host 127.0.0.1 --port 8000` as user `pi`.
 - `deploy.sh` restarts it with `sudo -n`; `/etc/sudoers.d/vbt-map` lets `pi` run only
   `/usr/bin/systemctl restart vbt-map.service` without a password.
-- `vbt-scrape.timer` calls `/refresh` every 30 minutes.
+- `vbt-scrape.timer` calls `/refresh` every 5 minutes from 07:00 to 22:00 (Pi time, Europe/Amsterdam;
+  `OnCalendar=*-*-* 07..21:00/5:00` plus `22:00:00`), not at night.
 - `tailscale serve --bg 8000` publishes it tailnet-only at https://raspi.tail3ad68b.ts.net/
   (Tailscale Serve had to be enabled once in the tailnet admin).
 
@@ -96,6 +97,25 @@ are taken over and removed the first time a session is saved.
 - JSON API (`/api/properties/search`). Reacting needs a captcha, so it opens the react page;
   `vbt-reageer.user.js` (Tampermonkey) ticks the privacy box, fills the note and, after you submit,
   marks the listing reacted on the Pi.
+- **Accepting a candidacy.** When we are a selected candidate, vb&t mails "Ben je nog steeds geïnteresseerd
+  in <street> te <city>?" (it reaches Gmail forwarded from the live.nl address, so the mail rule matches on
+  subject + "vbtverhuurmakelaars" in the body, not on the sender). The server then logs in to the dossier
+  (`vbth.eye-move.nl/dossier/HuizenLijstKoopHuur.aspx`) with the `vbt` username/password, via auth.eye-move.nl
+  like Van der Linden but with `response_mode=form_post`: the login returns a self-submitting form with
+  `code` + `id_token`, which `vbt_get()` posts to `vbth.eye-move.nl/connect` itself. The page is ASP.NET
+  WebForms; every accept button ("accept" in its text/value/name/id, not "afwijzen") is clicked by posting
+  the form's fields (`__VIEWSTATE`, `__EVENTVALIDATION`, ...) plus the button's name or its `__doPostBack`
+  target, then the next one (a confirmation step or another candidacy), until none is left (at most 5).
+  The address is not matched: we only react to homes we want, so any candidacy may be accepted.
+  Telegram gets ✅/❌ plus the link in either case.
+  The pages before/after are saved as `vbt_options.html` / `vbt_options_after.html` (gitignored) on the Pi.
+  The dossier page has sections Interesses / Reservelijst / Kandidaten / Opties; the Opties section
+  (`Main_OptiesSectie`, the email's link anchor) only exists while an invitation is open, and an accepted
+  home moves to Kandidaten. Its buttons are `<a class="submit" onclick="return confirm(...)"
+  href="javascript:__doPostBack('ctl00$...','')">`; the confirm dialog is client-side only, so posting the
+  target is the click. Tested end to end (mail → login → dossier → Telegram) on 2026-11-23, but not yet on
+  an open invitation, so the first real one may still need a look. Check by hand:
+  `./secrets.sh run --vbt-accept` logs in and says which buttons it would click; add `--really` to click them.
 
 ## NMG Wonen
 
@@ -178,6 +198,24 @@ are taken over and removed the first time a session is saved.
     so a manual mark on the map stays).
   - Without the `md` login the logged-out feed is used, as before.
 - Reacting needs a WoningNet / mijndak login, so the map links to the listing page.
+
+## Email (Gmail, IMAP IDLE)
+
+The server keeps one IMAP connection open to the mailbox in the `"mail"` secrets section
+(`username`, `password`, `host` = `imap.gmail.com`, `folder` = `INBOX`) and waits with IDLE, so new mail
+arrives within seconds. Gmail needs 2-step verification and an **app password**
+(myaccount.google.com/apppasswords), not the account password. The folder is opened read-write: Gmail
+did not push new mail to a read-only (EXAMINE) IDLE. Messages are fetched with `BODY.PEEK`, so they stay
+unread. Every 5 minutes the IDLE is ended and new mail is looked up anyway, so a missed push costs at most
+5 minutes (`mail: new mail pushed` in the log means the push worked).
+
+Every new message is matched against `MAIL_RULES` in `vbt_map.py` (sender / body substring + subject regex,
+currently one rule: vb&t's "Ben je nog steeds geïnteresseerd in", see vb&t above); a
+matching rule runs its action and the result goes to Telegram. The last handled UID is stored in
+`settings` (`mail_uid`); the first run only records the current UID, so old mail is never acted on.
+
+To write a rule, look at a real email on the Pi:
+`./secrets.sh run --mail-dump 'FROM "noreply@example.nl"'` prints the newest match, its text and links.
 
 ## Telegram notifications
 

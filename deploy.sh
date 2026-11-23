@@ -20,7 +20,7 @@ echo "Restarting vbt-map.service ..."
 # /etc/sudoers.d/vbt-map). Without the exit, the check below would find the old server still running.
 ssh "$HOST" 'sudo -n /usr/bin/systemctl restart vbt-map.service || {
   echo "Restarting vbt-map.service failed; the old code is still running." >&2; exit 1; }
-for i in $(seq 1 30); do
+for i in $(seq 1 120); do  # the startup scrape takes ~40 s
   curl -fsS -o /dev/null http://127.0.0.1:8000/listings.json 2>/dev/null && { echo "Server is up."; exit 0; }
   sleep 1
 done
