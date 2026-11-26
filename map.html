@@ -15,6 +15,7 @@
     --src-nmg: #7048e8;      --src-nmg-fg: #fff;
     --src-ikw: #74c0fc;      --src-ikw-fg: #0b3a5b;
     --src-ves: #2b8a3e;      --src-ves-fg: #fff;
+    --src-bpd: #8c5a2b;      --src-bpd-fg: #fff;
     --src-md-social: #f2c230; --src-md-social-fg: #3d2e00;
     --src-md-free: #ffffff;  --src-md-free-fg: #343a40;
     --reacted: #adb5bd;      --reacted-fg: #fff;
@@ -102,6 +103,7 @@
   .src-nmg { --bg-src: var(--src-nmg); --fg-src: var(--src-nmg-fg); --dot: var(--src-nmg); }
   .src-ikw { --bg-src: var(--src-ikw); --fg-src: var(--src-ikw-fg); --dot: var(--src-ikw); }
   .src-ves { --bg-src: var(--src-ves); --fg-src: var(--src-ves-fg); --dot: var(--src-ves); }
+  .src-bpd { --bg-src: var(--src-bpd); --fg-src: var(--src-bpd-fg); --dot: var(--src-bpd); }
   .src-md-social { --bg-src: var(--src-md-social); --fg-src: var(--src-md-social-fg); --dot: var(--src-md-social); }
   .src-md-free { --bg-src: var(--src-md-free); --fg-src: var(--src-md-free-fg); --dot: #868e96; }
   .src-other { --bg-src: #495057; --fg-src: #fff; --dot: #495057; }
@@ -294,6 +296,8 @@ const SOURCE = {
          react: 'Opens the listing; reacting needs an ikwilhuren.nu login. Mark it reacted yourself.' },
   ves: { name: 'Vesteda', cls: 'src-ves', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
          react: 'Opens the listing; "Direct inschrijven" needs a mijn.vesteda.com login. Mark it reacted yourself.' },
+  bpd: { name: 'BPD Woningfonds', cls: 'src-bpd', caps: { instant: false, synced: false, position: false, reactions: true, login: true, docs: false },
+         react: 'Opens the listing; requesting a viewing needs a hurenbij.bpdwoningfonds.nl login. Mark it reacted yourself.' },
   md:  { name: 'mijndak', cls: 'src-md-social', caps: { instant: false, synced: true, position: true, reactions: true, login: true, docs: false },
          react: 'Opens the listing; reacting needs a WoningNet login. Only listings we may react to are scraped; ' +
                 'reactions and the queue position are read back from the site. Gold = social housing, white = middenhuur / vrije sector.' },

@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
 Scrape rental listings from vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen, ikwilhuren.nu,
-mijndak (Regio Amsterdam) and Vesteda, track them in a SQLite database, and show them on a map.
+mijndak (Regio Amsterdam), Vesteda and BPD Woningfonds, track them in a SQLite database, and show them on a map.
 
 Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API),
 "vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>"),
 "nmg" (nmgwonen.nl/huur, one HTML page; ids stored as "nmg-<url slug>"),
 "ikw" (ikwilhuren.nu, the map's JSON feed of every listing; ids stored as "ikw-<feed id>"),
-"ves" (vesteda.com, the search page's JSON API; ids stored as "ves-<unit id>") and
+"ves" (vesteda.com, the search page's JSON API; ids stored as "ves-<unit id>"),
+"bpd" (hurenbij.bpdwoningfonds.nl, one HTML page + the listing page of each match; ids stored as "bpd-<object hash>") and
 "md" (amsterdam.mijndak.nl, the offer page's OutSystems data action; ids stored as "md-<PublicatieId>";
 with the "md" login in the secrets only the listings we may react to, the logged-in "passend aanbod").
 
@@ -17,7 +18,8 @@ Filters:
   NMG Wonen: any type, withdrawn listings are skipped; ikwilhuren.nu: any type, only bedrooms are
   listed, so 2+ bedrooms counts as 3+ rooms and rooms is stored as bedrooms + 1; mijndak: any type,
   price is the net rent, parking spaces and senior homes are skipped; Vesteda: any type, bedrooms like
-  ikwilhuren.nu, project pages and 65+ homes are skipped)
+  ikwilhuren.nu, project pages and 65+ homes are skipped; BPD Woningfonds: any type, rooms from "3-K" in
+  the type, else bedrooms + 1)
   + BBOX (lng/lat box, applied locally): listings outside it are stored and shown
     on the map (faded), but left out of the side list and the CSV
 
@@ -87,7 +89,10 @@ VES_CENTER = (52.3676, 4.9041)                       # search around Amsterdam c
 VES_RADIUS = 20                                      # ... in km; the city is filtered locally
 # UnitStatus in the site's app.js: 1 ForRent, 2 Rented, 3 RentedWithReservation, 4 Reserved, 5 New
 VES_RENTED = {2, 3, 4}
-SOURCES = ("vbt", "vdl", "nmg", "ikw", "md", "ves")
+BPD_BASE = "https://hurenbij.bpdwoningfonds.nl"    # MVGM's site for BPD Woningfonds (same platform as ikwilhuren.nu)
+BPD_LIST = BPD_BASE + "/aanbod/"                    # every listing in the country on one page
+BPD_RENTED = {"Verhuurd", "Verhuurd onder voorbehoud", "Gereserveerd"}
+SOURCES = ("vbt", "vdl", "nmg", "ikw", "md", "ves", "bpd")
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "listings.db")
 OUT_CSV = os.path.join(HERE, "listings.csv")
@@ -490,6 +495,77 @@ def scrape_ves():
     print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
           f"{skipped} skipped by the filters")
     return list(listings.values())
+
+def _bpd_field(text, label):
+    """A value from the listing page's "Kenmerken" table: <th>Label</th><td>value</td> (tags stripped)."""
+    m = re.search(r">\s*" + re.escape(label) + r"\s*<.*?<td[^>]*>(.*?)</td>", text, re.S)
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", m.group(1)))).strip() if m else ""
+
+
+def scrape_bpd():
+    """BPD Woningfonds (hurenbij.bpdwoningfonds.nl, run by MVGM like ikwilhuren.nu, whose map feed leaves these
+    listings out): every listing in the country is on the one /aanbod/ page, without coordinates, so the
+    listing page is fetched for each listing that passes the city and price filters."""
+    page = get_text(BPD_LIST)
+    cards = re.split(r'(?=<div class="card card-result-list)', page)[1:]
+    total = re.search(r"(\d+) resultaten", page)
+    if not cards or (total and int(total.group(1)) > len(cards)):
+        raise RuntimeError(f"bpd: {len(cards)} cards for {total.group(1) if total else '?'} results, "
+                           "the page layout changed or it is paginated now")
+    bbox, listings, outside, skipped = get_bbox(), {}, 0, 0
+    text = lambda m: re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", "", m.group(1)))).strip() if m else ""
+    for card in cards:
+        link = re.search(r'href="(/object/([0-9a-f]+)/)"', card)
+        if not link:
+            continue
+        label = text(re.search(r'card-image-label">(.*?)</div>', card, re.S))
+        street = text(re.search(r'stretched-link"\s+href="[^"]+">(.*?)</a>', card, re.S))
+        city = text(re.search(r'card-text">(.*?)</div>', card, re.S))
+        price = _int(text(re.search(r'object-price.*?class="value[^"]*">(.*?)</span>', card, re.S)))  # "1.073,-"
+        if (city.lower() != FILTER["city"].lower() or price is None
+                or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
+            skipped += 1
+            continue
+        url = BPD_BASE + link.group(1)
+        time.sleep(0.5)  # be polite
+        detail = get_text(url)
+        # Rooms: "3-K Flatwoning" = 3 rooms; other types ("Hoekwoning", "Flat") only list bedrooms
+        kind, bedrooms = _bpd_field(detail, "Woningsoort"), _int(_bpd_field(detail, "Slaapkamers"))
+        k = re.match(r"(\d+)-K\b", kind)
+        rooms = int(k.group(1)) if k else (bedrooms + 1 if bedrooms else 0)
+        if rooms < MIN_ROOMS:
+            skipped += 1
+            continue
+        lat = re.search(r'data-lat="([\d.]+)"', detail)
+        lng = re.search(r'data-lng="([\d.]+)"', detail)
+        lat, lng = (float(lat.group(1)), float(lng.group(1))) if lat and lng else (None, None)
+        if not in_bbox(lat, lng, bbox):
+            outside += 1
+        reactions = re.search(r"(\d+)x bezichtigingen aangevraagd", detail) or \
+            re.search(r"(\d+)x bezichtigingen aangevraagd", card)
+        image = re.search(r'\ssrc="([^"]+)"', card)
+        woning_id = "bpd-" + link.group(2)
+        listings[woning_id] = {
+            "woning_id": woning_id,
+            "address": f"{street}, {city}",
+            "price": price,
+            "service_charges": _int(_bpd_field(detail, "Servicekosten")),
+            "rooms": rooms,
+            "surface": _int(text(re.search(r'object-area.*?class="value[^"]*">(.*?)</span>', card, re.S))),
+            # "Verhuurd onder voorbehoud" / "Gereserveerd": a tenant has already been chosen
+            "status": "rentinuse" if label in BPD_RENTED else "available",
+            "available": _nmg_date(_bpd_field(detail, "Beschikbaar per")),   # "1 januari 2027" / "Per direct"
+            "link": url,
+            "react_link": url,  # requesting a viewing needs a login on hurenbij.bpdwoningfonds.nl
+            "image": urllib.parse.urljoin(BPD_BASE, image.group(1)) if image else None,
+            "lat": lat,
+            "lng": lng,
+            "reactions": int(reactions.group(1)) if reactions else None,
+        }
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
 
 # ---------------------------------------------------------------- session cookies (all sites, one file)
 # The logged-in sessions (Van der Linden IDD account, mijndak) share one cookie jar, saved in cookies.txt
@@ -994,7 +1070,8 @@ def vbt_interest_mail(msg):
 
 SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden.nl", scrape_vdl),
             "nmg": ("nmgwonen.nl", scrape_nmg), "ikw": ("ikwilhuren.nu", scrape_ikw),
-            "md": ("amsterdam.mijndak.nl", scrape_md), "ves": ("vesteda.com", scrape_ves)}
+            "md": ("amsterdam.mijndak.nl", scrape_md), "ves": ("vesteda.com", scrape_ves),
+            "bpd": ("hurenbij.bpdwoningfonds.nl", scrape_bpd)}
 
 
 def store(source, listings):
@@ -1075,7 +1152,7 @@ def run_scrape():
 #   chat_id may also be a list of chat ids (one message to each)
 TELEGRAM_API = "https://api.telegram.org/bot{}/{}"
 SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen", "ikw": "ikwilhuren.nu",
-                "md": "mijndak", "ves": "Vesteda"}
+                "md": "mijndak", "ves": "Vesteda", "bpd": "BPD Woningfonds"}
 signal_lock = threading.Lock()
 telegram_lock = threading.Lock()
 

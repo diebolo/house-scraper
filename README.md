@@ -1,7 +1,7 @@
 # Huis tools
 
 Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen,
-ikwilhuren.nu, mijndak (Regio Amsterdam) and Vesteda, keeps every listing in `listings.db`, and shows them on a map, **Amscanner** (`vbt_map.py` + `map.html`).
+ikwilhuren.nu, mijndak (Regio Amsterdam), Vesteda and BPD Woningfonds, keeps every listing in `listings.db`, and shows them on a map, **Amscanner** (`vbt_map.py` + `map.html`).
 
 ## The map
 
@@ -9,12 +9,12 @@ ikwilhuren.nu, mijndak (Regio Amsterdam) and Vesteda, keeps every listing in `li
 - Sort by discovery date (newest / oldest first), price, rooms or m². Filter on website (chips, multi-select,
   double-click a chip to show only that one), "Only new" and "Hide reacted". Filters are remembered per browser.
 - Pin colour = website: vb&t dark blue, Van der Linden orange, NMG Wonen purple, ikwilhuren.nu light blue,
-  Vesteda green, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
+  Vesteda green, BPD Woningfonds brown, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
   have a red ring, rented ones are struck through, "onder optie" has a dashed border, outside the box is faded.
 - The stats bar counts what is shown ("12 reacted": still listed, inside the box, passing the filters) and
   "N reacted in total": every listing ever reacted to on any website, also the ones that are no longer listed
   (they stay in `listings.db` with `active=0`; the tooltip says how many).
-- Cards show how many people reacted ("16 reacties", vb&t and mijndak) and, for mijndak, our queue position
+- Cards show how many people reacted ("16 reacties", vb&t, BPD Woningfonds and mijndak) and, for mijndak, our queue position
   ("positie 404 / 467" = our place / reactions). Sort "Fewest reactions" puts listings without a count last.
   The other websites show neither, not even logged in (Van der Linden and NMG use the same EyeMove dossier as
   vb&t, which lists the homes we reacted to without a position).
@@ -148,6 +148,8 @@ are taken over and removed the first time a session is saved.
   counts as 3+ rooms and `rooms` is stored as bedrooms + 1. "Amsterdam Zuidoost" counts as Amsterdam.
 - Labels: `Te huur` → available; `Verhuurd`, `Verhuurd onder voorbehoud` and `Gereserveerd` → rented
   (a tenant has already been chosen, so there is no "option" state).
+- The feed leaves out "Externe link" listings (reacting on the landlord's own site, e.g. BPD Woningfonds);
+  those are scraped from the landlord's site instead (see *BPD Woningfonds*).
 - Reacting needs a login on ikwilhuren.nu, so the map links to the listing page.
 
 ## Vesteda
@@ -167,6 +169,22 @@ are taken over and removed the first time a session is saved.
   voorbehoud, 4 Gereserveerd → rented.
 - Reacting ("Direct inschrijven" on the listing page) needs a login on mijn.vesteda.com, so the map links
   to the listing page.
+
+## BPD Woningfonds
+
+- `hurenbij.bpdwoningfonds.nl` is run by MVGM on the same platform as ikwilhuren.nu (same `/object/<hash>/`
+  ids), but ikwilhuren's map feed leaves these listings out ("Externe link"). BPD has few listings (~20 in the
+  whole country), all on the one `/aanbod/` page; there is no map feed and no paging. `scrape_bpd()` raises
+  when the page says more "resultaten" than it shows cards (paginated after all). Ids are stored as `bpd-<hash>`.
+- The cards have street, city, price, bedrooms, m², the status label and "Nx bezichtigingen aangevraagd"
+  (stored in `reactions`), but no coordinates. So the listing page (`/object/<hash>/`) is fetched for each card
+  that passes the city and price filters: `data-lat` / `data-lng`, the "Kenmerken" table (`Servicekosten`,
+  `Beschikbaar per` "1 januari 2027" / "Per direct", `Woningsoort`) and the count again.
+- Rooms: `Woningsoort` "3-K Flatwoning" = 3 rooms (it can have only 1 bedroom); other types ("Hoekwoning",
+  "Flat") have only bedrooms, then rooms = bedrooms + 1. Any property type is kept.
+- Prices can have cents ("€ 1.072,67"); the card's rounded price ("1.073,-") is used.
+- Labels: `Te huur` → available; `Gereserveerd`, `Verhuurd onder voorbehoud`, `Verhuurd` → rented.
+- Requesting a viewing needs a login on hurenbij.bpdwoningfonds.nl, so the map links to the listing page.
 
 ## mijndak (Regio Amsterdam)
 
