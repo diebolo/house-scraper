@@ -16,6 +16,9 @@
     --src-ikw: #74c0fc;      --src-ikw-fg: #0b3a5b;
     --src-ves: #2b8a3e;      --src-ves-fg: #fff;
     --src-bpd: #8c5a2b;      --src-bpd-fg: #fff;
+    --src-bou: #0b7285;      --src-bou-fg: #fff;
+    --src-nia: #212529;      --src-nia-fg: #fff;
+    --src-hei: #e64980;      --src-hei-fg: #fff;
     --src-md-social: #f2c230; --src-md-social-fg: #3d2e00;
     --src-md-free: #ffffff;  --src-md-free-fg: #343a40;
     --reacted: #adb5bd;      --reacted-fg: #fff;
@@ -95,6 +98,8 @@
   .badge.done { background: var(--reacted); color: var(--reacted-fg); }
   .badge.option { background: #fff3bf; color: #8a5a00; }
   .badge.rented { background: var(--surface-hover); color: var(--text-muted); }
+  .badge.upcoming { background: #e7f5ff; color: #1864ab; }
+  .badge.signup { background: #ebfbee; color: #2b8a3e; }
   .badge.src { background: var(--bg-src); color: var(--fg-src); box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
 
   /* provider colour classes, used by pins, badges and dots */
@@ -104,6 +109,9 @@
   .src-ikw { --bg-src: var(--src-ikw); --fg-src: var(--src-ikw-fg); --dot: var(--src-ikw); }
   .src-ves { --bg-src: var(--src-ves); --fg-src: var(--src-ves-fg); --dot: var(--src-ves); }
   .src-bpd { --bg-src: var(--src-bpd); --fg-src: var(--src-bpd-fg); --dot: var(--src-bpd); }
+  .src-bou { --bg-src: var(--src-bou); --fg-src: var(--src-bou-fg); --dot: var(--src-bou); }
+  .src-nia { --bg-src: var(--src-nia); --fg-src: var(--src-nia-fg); --dot: var(--src-nia); }
+  .src-hei { --bg-src: var(--src-hei); --fg-src: var(--src-hei-fg); --dot: var(--src-hei); }
   .src-md-social { --bg-src: var(--src-md-social); --fg-src: var(--src-md-social-fg); --dot: var(--src-md-social); }
   .src-md-free { --bg-src: var(--src-md-free); --fg-src: var(--src-md-free-fg); --dot: #868e96; }
   .src-other { --bg-src: #495057; --fg-src: #fff; --dot: #495057; }
@@ -173,6 +181,7 @@
   .pin.reacted { --bg-src: var(--reacted); --fg-src: var(--reacted-fg); border-color: #fff; }
   .pin.taken { opacity: .6; text-decoration: line-through; }
   .pin.option { border-style: dashed; }
+  .pin.upcoming { border-style: dotted; }
   .pin.outside { opacity: .45; }
   .pin.isnew { box-shadow: 0 0 0 3px var(--new), 0 1px 4px rgba(0,0,0,.45); }
   .pin.sel { outline: 3px solid var(--focus); outline-offset: 1px; }
@@ -298,6 +307,13 @@ const SOURCE = {
          react: 'Opens the listing; "Direct inschrijven" needs a mijn.vesteda.com login. Mark it reacted yourself.' },
   bpd: { name: 'BPD Woningfonds', cls: 'src-bpd', caps: { instant: false, synced: false, position: false, reactions: true, login: true, docs: false },
          react: 'Opens the listing; requesting a viewing needs a hurenbij.bpdwoningfonds.nl login. Mark it reacted yourself.' },
+  bou: { name: 'Bouwinvest', cls: 'src-bou', caps: { instant: false, synced: false, position: false, reactions: true, login: true, docs: false },
+         react: 'Opens the listing on wonenbijbouwinvest.nl; reacting needs an account there. Mark it reacted yourself.' },
+  hei: { name: 'Heimstaden', cls: 'src-hei', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
+         react: 'Opens the listing; "Bezichtiging aanvragen" needs a Heimstaden account. Mark it reacted yourself.' },
+  nia: { name: 'Nieuwbouw Amsterdam', cls: 'src-nia', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
+         react: 'New-build rental projects, not single homes. Opens the project page, which links to the project\'s own sign-up site. ' +
+                'Mark it reacted once you signed up. Dotted pin = sign-up not open yet.' },
   md:  { name: 'mijndak', cls: 'src-md-social', caps: { instant: false, synced: true, position: true, reactions: true, login: true, docs: false },
          react: 'Opens the listing; reacting needs a WoningNet login. Only listings we may react to are scraped; ' +
                 'reactions and the queue position are read back from the site. Gold = social housing, white = middenhuur / vrije sector.' },
@@ -339,17 +355,21 @@ const isOn = id => $(id).classList.contains('on');
 
 // ---------------------------------------------------------------- listing markup
 const pinCls = l => [srcCls(l), l.reactedAt ? 'reacted' : '', l.status === 'rentinuse' ? 'taken' : '',
-                     l.status === 'option' ? 'option' : '', l.isNew ? 'isnew' : '', inBox(l) ? '' : 'outside'].join(' ');
+                     l.status === 'option' ? 'option' : '', l.status === 'upcoming' ? 'upcoming' : '', l.isNew ? 'isnew' : '', inBox(l) ? '' : 'outside'].join(' ');
 const srcBadge = l => `<span class="badge src ${srcCls(l)}">${srcName(l.source)}${l.source === 'md' && l.segment ? ' · ' + esc(l.segment) : ''}</span>`;
 const badges = l => (l.isNew ? '<span class="badge new">NEW</span>' : '') +
                     (l.reactedAt ? '<span class="badge done">✓ reacted</span>' : '') +
                     (l.status === 'option' ? '<span class="badge option">onder optie</span>' : '') +
-                    (l.status === 'rentinuse' ? '<span class="badge rented">verhuurd</span>' : '');
-const facts = l => `<div class="facts"><span class="price">${euro(l.price)}<small> /mnd</small></span>
-    <span>${l.rooms} kamers</span>${l.surface ? `<span>${l.surface} m²</span>` : ''}
+                    (l.status === 'rentinuse' ? '<span class="badge rented">verhuurd</span>' : '') +
+                    (l.source === 'nia' && l.status === 'available' ? '<span class="badge signup">inschrijving open</span>' : '') +
+                    (l.status === 'upcoming' ? '<span class="badge upcoming">binnenkort</span>' : '');
+// new-build projects have a price range (or none yet) and no room count
+const priceText = l => l.price == null ? 'prijs n.n.b.' : euro(l.price) + (l.priceMax ? '–' + Number(l.priceMax).toLocaleString('nl-NL') : '');
+const facts = l => `<div class="facts"><span class="price">${priceText(l)}${l.price != null ? '<small> /mnd</small>' : ''}</span>
+    ${l.rooms ? `<span>${l.rooms} kamers</span>` : ''}${l.surface ? `<span>${l.surface} m²</span>` : ''}
     ${l.position ? `<span class="pos" title="our provisional place in the queue / how many reacted">positie ${l.position}${l.reactions ? ` / ${l.reactions}` : ''}</span>`
       : l.reactions != null ? `<span class="pos" title="how many people reacted">${l.reactions} reacties</span>` : ''}
-    ${l.available ? `<span>${avail(l.available)}</span>` : ''}</div>`;
+    ${l.available ? `<span>${avail(l.available)}</span>` : ''}</div>${l.note ? `<div class="meta">${esc(l.note)}</div>` : ''}`;
 const seen = l => `<div class="meta" title="first seen ${esc(l.firstSeen)}">found ${ago(l.firstSeen)}` +
                   (l.reactedAt ? ` · reacted ${fmtDate(l.reactedAt)}` : '') + '</div>';
 
@@ -417,7 +437,7 @@ function render() {
   const list = $('list'); list.innerHTML = '';
   sorted.forEach(l => {
     if (l.lat != null && l.lng != null) {
-      const icon = L.divIcon({ className: '', html: `<div class="pin ${pinCls(l)}">${euro(l.price)}</div>`,
+      const icon = L.divIcon({ className: '', html: `<div class="pin ${pinCls(l)}">${l.price == null ? 'n.n.b.' : euro(l.price) + (l.priceMax ? '+' : '')}</div>`,
                                iconSize: [56, 20], iconAnchor: [28, 10] });
       markers[l.woningId] = L.marker([l.lat, l.lng], { icon, zIndexOffset: inBox(l) ? (l.reactedAt ? 500 : 1000) : 0 })
         .bindPopup(popup(l), { maxWidth: 260 }).on('click', () => highlight(l.woningId, true)).addTo(layer);

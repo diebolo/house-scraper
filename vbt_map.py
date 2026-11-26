@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 """
 Scrape rental listings from vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen, ikwilhuren.nu,
-mijndak (Regio Amsterdam), Vesteda and BPD Woningfonds, track them in a SQLite database, and show them on a map.
+mijndak (Regio Amsterdam), Vesteda, BPD Woningfonds, Bouwinvest and Heimstaden, and new-build rental
+projects from nieuwbouw-in-amsterdam.nl, track them in a SQLite database, and show them on a map.
 
 Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API),
 "vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>"),
 "nmg" (nmgwonen.nl/huur, one HTML page; ids stored as "nmg-<url slug>"),
 "ikw" (ikwilhuren.nu, the map's JSON feed of every listing; ids stored as "ikw-<feed id>"),
 "ves" (vesteda.com, the search page's JSON API; ids stored as "ves-<unit id>"),
-"bpd" (hurenbij.bpdwoningfonds.nl, one HTML page + the listing page of each match; ids stored as "bpd-<object hash>") and
+"bpd" (hurenbij.bpdwoningfonds.nl, one HTML page + the listing page of each match; ids stored as "bpd-<object hash>"),
+"bou" (wonenbijbouwinvest.nl, the huuraanbod JSON API; ids stored as "bou-<id>"),
+"nia" (nieuwbouw-in-amsterdam.nl, new-build rental projects, not single homes; ids stored as "nia-<project id>"),
+"hei" (heimstaden.com/nl, one HTML page; ids stored as "hei-<object uuid>") and
 "md" (amsterdam.mijndak.nl, the offer page's OutSystems data action; ids stored as "md-<PublicatieId>";
 with the "md" login in the secrets only the listings we may react to, the logged-in "passend aanbod").
 
@@ -19,7 +23,9 @@ Filters:
   listed, so 2+ bedrooms counts as 3+ rooms and rooms is stored as bedrooms + 1; mijndak: any type,
   price is the net rent, parking spaces and senior homes are skipped; Vesteda: any type, bedrooms like
   ikwilhuren.nu, project pages and 65+ homes are skipped; BPD Woningfonds: any type, rooms from "3-K" in
-  the type, else bedrooms + 1)
+  the type, else bedrooms + 1; Bouwinvest and Heimstaden: any type, Bouwinvest homes without a room count are
+  skipped; nieuwbouw-in-amsterdam.nl: projects, kept when their price range overlaps ours or is not known yet,
+  rooms are not checked)
   + BBOX (lng/lat box, applied locally): listings outside it are stored and shown
     on the map (faded), but left out of the side list and the CSV
 
@@ -92,7 +98,12 @@ VES_RENTED = {2, 3, 4}
 BPD_BASE = "https://hurenbij.bpdwoningfonds.nl"    # MVGM's site for BPD Woningfonds (same platform as ikwilhuren.nu)
 BPD_LIST = BPD_BASE + "/aanbod/"                    # every listing in the country on one page
 BPD_RENTED = {"Verhuurd", "Verhuurd onder voorbehoud", "Gereserveerd"}
-SOURCES = ("vbt", "vdl", "nmg", "ikw", "md", "ves", "bpd")
+BOU_BASE = "https://www.wonenbijbouwinvest.nl"
+BOU_SEARCH = BOU_BASE + "/api/search"               # the huuraanbod page's JSON API (7 per page)
+NIA_BASE = "https://www.nieuwbouw-in-amsterdam.nl"
+NIA_LIST = NIA_BASE + "/projecten/?fs=&hk%5B%5D=h"  # every new-build project with rental homes ("hk[]=h")
+HEI_LIST = "https://heimstaden.com/nl/huurwoningen/"  # every Dutch listing on one page
+SOURCES = ("vbt", "vdl", "nmg", "ikw", "md", "ves", "bpd", "bou", "nia", "hei")
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "listings.db")
 OUT_CSV = os.path.join(HERE, "listings.csv")
@@ -150,6 +161,8 @@ def init_db():
             source          TEXT NOT NULL DEFAULT 'vbt',
             position        INTEGER,                     -- our provisional place in the queue (mijndak)
             reactions       INTEGER,                     -- how many people reacted (vb&t, mijndak logged in)
+            price_max       INTEGER,                     -- top of the price range (new-build projects)
+            note            TEXT,                        -- extra line on the card (new-build projects)
             segment         TEXT                         -- mijndak: Sociale huur | Middenhuur | Vrije sector
         );
         CREATE TABLE IF NOT EXISTS settings (
@@ -170,7 +183,7 @@ def init_db():
             if "source" not in cols:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN source TEXT NOT NULL DEFAULT 'vbt'")
         cols = {r[1] for r in con.execute("PRAGMA table_info(listings)")}
-        for col in ("position INTEGER", "segment TEXT", "reactions INTEGER"):
+        for col in ("position INTEGER", "segment TEXT", "reactions INTEGER", "price_max INTEGER", "note TEXT"):
             if col.split()[0] not in cols:
                 con.execute(f"ALTER TABLE listings ADD COLUMN {col}")
 
@@ -561,6 +574,183 @@ def scrape_bpd():
             "lat": lat,
             "lng": lng,
             "reactions": int(reactions.group(1)) if reactions else None,
+        }
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
+
+def scrape_bou():
+    """Wonen bij Bouwinvest: the huuraanbod page's JSON API (/api/search, 7 per page). "ProjectProperty" items
+    are homes; "Project" items are the complexes they are in (all existing buildings), skipped."""
+    bbox, listings, outside, skipped = get_bbox(), {}, 0, 0
+    page, last = 1, 1
+    while page <= last:
+        req = urllib.request.Request(BOU_SEARCH + "?" + urllib.parse.urlencode({"query": FILTER["city"], "page": page}),
+                                     headers={"User-Agent": "Mozilla/5.0 (listing-map)", "Accept": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.load(r)
+        if "data" not in data or "meta" not in data:
+            raise RuntimeError(f"bouwinvest: unexpected answer ({str(data)[:200]})")
+        last = data["meta"].get("last_page") or 1
+        for item in data["data"]:
+            if item.get("class") != "ProjectProperty":
+                continue
+            prices, props = item.get("price") or {}, item.get("properties") or {}
+            city = (item.get("address") or {}).get("city") or ""
+            price = prices.get("price") if prices.get("on_request") != "ja" else None
+            rooms = props.get("total_rooms") or 0   # 0 = not filled in: skipped like a too small home
+            if (city.lower() != FILTER["city"].lower() or rooms < MIN_ROOMS or not price
+                    or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
+                skipped += 1
+                continue
+            coords = item.get("coordinates") or {}
+            lat, lng = coords.get("latitude") or None, coords.get("longitude") or None
+            if not in_bbox(lat, lng, bbox):
+                outside += 1
+            label = (item.get("labels") or {}).get("stickerbar") or ""
+            image = ((item.get("images") or {}).get("main") or [None])[0]
+            woning_id = f"bou-{item['id']}"
+            listings[woning_id] = {
+                "woning_id": woning_id,
+                "address": f"{item['name']}, {city}",
+                "price": price,
+                "service_charges": prices.get("service_cost"),
+                "rooms": rooms,
+                "surface": (item.get("sizes") or {}).get("surface") or None,
+                "status": "option" if label == "Onder optie" else "available",
+                "available": None,   # only "Per direct beschikbaar" labels, no dates
+                "link": item["url"],
+                "react_link": item["url"],   # reacting needs a wonenbijbouwinvest.nl account
+                "image": image,
+                "lat": lat,
+                "lng": lng,
+                "reactions": props.get("total_interested"),
+            }
+        page += 1
+        if page <= last:
+            time.sleep(0.5)  # be polite
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
+
+def _strip(fragment):
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]+>", " ", fragment or ""))).strip()
+
+
+def scrape_nia():
+    """nieuwbouw-in-amsterdam.nl: new-build projects with rental homes, one server-rendered page with the
+    coordinates on each card. A project is stored as one "listing": price = the lowest rent, price_max = the
+    highest, note = homes / sizes / dates. "Beschikbaar aanbod: N" -> available (you can sign up now),
+    "Toekomstig aanbod" -> upcoming. Projects from the partner sites (Diemen, Zaanstad, ...) are skipped."""
+    page = get_text(NIA_LIST)
+    cards = re.split(r'(?=<a class="card card-project)', page)[1:]
+    if not cards:
+        raise RuntimeError("nieuwbouw-in-amsterdam.nl: no project cards found, the page layout changed")
+    bbox, listings, outside, skipped = get_bbox(), {}, 0, 0
+    lo, hi = FILTER["priceRental"]["min"], FILTER["priceRental"]["max"]
+    for card in cards:
+        card = card.split("</a>", 1)[0]
+        link = re.search(r'href="([^"]+)"', card)
+        pid = re.search(r'data-pid="(\d+)"', card)
+        title = re.search(r'card-title">(.*?)</h4>', card, re.S)
+        if not link or not pid or not title:
+            continue
+        texts = [_strip(t) for t in re.findall(r'<p class="card-text[^"]*">(.*?)</p>', card, re.S)]
+        place = texts[0] if texts else ""                  # "Amsterdam > IJburg > Strandeiland"
+        city = place.split(">")[0].strip()
+        price_text = next((t for t in texts if "€" in t or "n.n.b" in t), "")   # "€ 1.600,- tot € 2.800,- p.m."
+        prices = [_int(p) for p in re.findall(r"€\s*([\d.]+)", price_text)]
+        offer = next((t for t in texts if "aanbod" in t.lower()), "")           # "Beschikbaar aanbod: 41"
+        if (link.group(1).startswith("http") or city.lower() != FILTER["city"].lower()
+                or (prices and (min(prices) > hi or max(prices) < lo))):
+            skipped += 1   # partner site (other town), or the whole price range is outside ours
+            continue
+        feats = {re.search(r'title="([^"]+)"', li).group(1): _strip(li)
+                 for li in re.findall(r'<li class="list-inline-item">(.*?)</li>', card, re.S) if 'title="' in li}
+        try:
+            lat, lng = float(re.search(r'data-posy="([\d.]+)"', card).group(1)), \
+                       float(re.search(r'data-posx="([\d.]+)"', card).group(1))
+        except (AttributeError, ValueError):
+            lat = lng = None
+        if not in_bbox(lat, lng, bbox):
+            outside += 1
+        homes, district = feats.get("Aantal huurwoningen"), " > ".join(p.strip() for p in place.split(">")[1:])
+        when = next((v for k, v in feats.items() if re.match(r"(Oplevering|Verhuur|Bouw|Voorverkoop|Verkoop)", k)), "")
+        note = " · ".join(x for x in (
+            "Nieuwbouwproject", district, f"{homes} huurwoningen" if homes else "",
+            feats.get("Woonoppervlak", "").replace("m 2", "m²"), when, offer or "") if x)
+        image = re.search(r'<img src="([^"]+)"', card)
+        url = urllib.parse.urljoin(NIA_BASE, link.group(1))
+        woning_id = "nia-" + pid.group(1)
+        listings[woning_id] = {
+            "woning_id": woning_id,
+            "address": f"{_strip(title.group(1))}, {city}",
+            "price": min(prices) if prices else None,
+            "price_max": max(prices) if len(prices) > 1 else None,
+            "service_charges": None,
+            "rooms": None,   # a project has many home types
+            "surface": None,
+            "status": "available" if offer.lower().startswith("beschikbaar") else "upcoming",
+            "available": None,
+            "link": url,
+            "react_link": url,  # the project page links to the project's own sign-up site
+            "image": image.group(1) if image else None,
+            "lat": lat,
+            "lng": lng,
+            "note": note,
+        }
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
+
+def scrape_hei():
+    """Heimstaden: every Dutch listing is a card on /nl/huurwoningen/ (the search filters them in the browser),
+    with its coordinates, so one GET is enough."""
+    page = get_text(HEI_LIST)
+    if "object-search__results-list" not in page:
+        raise RuntimeError("heimstaden: results list not found, the page layout changed")
+    bbox, listings, outside, skipped = get_bbox(), {}, 0, 0
+    for card in re.split(r'(?=<div class="object-card[ "])', page)[1:]:
+        oid = re.search(r'data-object-id="([0-9a-f-]+)"', card)
+        link = re.search(r'<a href="(https://heimstaden\.com/nl/huurwoningen/[^"]+)"', card)
+        if not oid or not link:
+            continue
+        field = lambda cls: _strip((re.search(r'class="object-card__' + cls + r'">(.*?)</', card, re.S) or [None, ""])[1])
+        city = field("location").split("/")[0].strip()          # "Amsterdam / Amsterdam"
+        price = _int(field("data-prize"))                          # "1.400 euro/maand"
+        rooms = _int(field("data-rooms")) or 0
+        if (city.lower() != FILTER["city"].lower() or rooms < MIN_ROOMS or price is None
+                or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
+            skipped += 1
+            continue
+        try:
+            lat, lng = float(re.search(r'data-latitude="([\d.]+)"', card).group(1)), \
+                       float(re.search(r'data-longitude="([\d.]+)"', card).group(1))
+        except (AttributeError, ValueError):
+            lat = lng = None
+        if not in_bbox(lat, lng, bbox):
+            outside += 1
+        avail = field("availability")                              # "Beschikbaar Direct" / a date
+        date = re.search(r"(\d{2})-(\d{2})-(\d{4})", avail)
+        image = re.search(r'class="object-card__photo" src="([^"]+)"', card)
+        woning_id = "hei-" + oid.group(1)
+        listings[woning_id] = {
+            "woning_id": woning_id,
+            "address": f"{field('address')}, {city}",
+            "price": price,
+            "service_charges": None,
+            "rooms": rooms,
+            "surface": _int(field("data-size")),
+            "status": "available",   # only listings that are for rent are shown
+            "available": f"{date.group(3)}-{date.group(2)}-{date.group(1)}" if date else _nmg_date(avail),
+            "link": link.group(1),
+            "react_link": link.group(1),   # "Bezichtiging aanvragen" on the listing page
+            "image": image.group(1) if image else None,
+            "lat": lat,
+            "lng": lng,
         }
     print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
           f"{skipped} skipped by the filters")
@@ -1071,7 +1261,8 @@ def vbt_interest_mail(msg):
 SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden.nl", scrape_vdl),
             "nmg": ("nmgwonen.nl", scrape_nmg), "ikw": ("ikwilhuren.nu", scrape_ikw),
             "md": ("amsterdam.mijndak.nl", scrape_md), "ves": ("vesteda.com", scrape_ves),
-            "bpd": ("hurenbij.bpdwoningfonds.nl", scrape_bpd)}
+            "bpd": ("hurenbij.bpdwoningfonds.nl", scrape_bpd), "bou": ("wonenbijbouwinvest.nl", scrape_bou),
+            "nia": ("nieuwbouw-in-amsterdam.nl", scrape_nia), "hei": ("heimstaden.com", scrape_hei)}
 
 
 def store(source, listings):
@@ -1082,21 +1273,21 @@ def store(source, listings):
         known = {r[0] for r in con.execute("SELECT woning_id FROM listings")}
         added, new = 0, []
         for l in listings:
-            l = {"position": None, "segment": None, "reactions": None, **l}
+            l = {"position": None, "segment": None, "reactions": None, "price_max": None, "note": None, **l}
             if l["woning_id"] in known:
                 con.execute("""UPDATE listings SET address=:address, price=:price, service_charges=:service_charges,
                                rooms=:rooms, surface=:surface, status=:status, available=:available, link=:link,
                                react_link=:react_link, image=:image, lat=:lat, lng=:lng, position=:position,
-                               segment=:segment, reactions=:reactions, last_seen=:ts, active=1, source=:source WHERE woning_id=:woning_id""",
+                               segment=:segment, reactions=:reactions, price_max=:price_max, note=:note, last_seen=:ts, active=1, source=:source WHERE woning_id=:woning_id""",
                             {**l, "ts": ts, "source": source})
             else:
                 added += 1
                 con.execute("""INSERT INTO listings (woning_id, address, price, service_charges, rooms, surface,
                                status, available, link, react_link, image, lat, lng, position, segment,
-                               reactions, first_seen, last_seen, active, baseline, source)
+                               reactions, price_max, note, first_seen, last_seen, active, baseline, source)
                                VALUES (:woning_id, :address, :price, :service_charges, :rooms, :surface, :status,
                                :available, :link, :react_link, :image, :lat, :lng, :position, :segment,
-                               :reactions, :ts, :ts, 1, :baseline, :source)""",
+                               :reactions, :price_max, :note, :ts, :ts, 1, :baseline, :source)""",
                             {**l, "ts": ts, "baseline": 1 if first_run else 0, "source": source})
                 if not first_run:
                     new.append({**l, "source": source})
@@ -1152,7 +1343,8 @@ def run_scrape():
 #   chat_id may also be a list of chat ids (one message to each)
 TELEGRAM_API = "https://api.telegram.org/bot{}/{}"
 SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen", "ikw": "ikwilhuren.nu",
-                "md": "mijndak", "ves": "Vesteda", "bpd": "BPD Woningfonds"}
+                "md": "mijndak", "ves": "Vesteda", "bpd": "BPD Woningfonds",
+                "bou": "Bouwinvest", "nia": "Nieuwbouw Amsterdam", "hei": "Heimstaden"}
 signal_lock = threading.Lock()
 telegram_lock = threading.Lock()
 
@@ -1161,7 +1353,9 @@ def notify_message(l, map_url):
     details = ", ".join(x for x in (f"€{l['price']:,}".replace(",", ".") if l.get("price") else None,
                                     f"{l['rooms']} kamers" if l.get("rooms") else None,
                                     f"{l['surface']} m²" if l.get("surface") else None) if x)
-    lines = [f"🏠 Nieuw bij {SOURCE_NAMES.get(l['source'], l['source'])}: {l['address']}", details, l["link"]]
+    if l.get("price") and l.get("price_max"):   # new-build project: a price range
+        details = details.replace(f"€{l['price']:,}".replace(",", "."), f"€{l['price']:,}–{l['price_max']:,}".replace(",", "."))
+    lines = [f"🏠 Nieuw bij {SOURCE_NAMES.get(l['source'], l['source'])}: {l['address']}", details, l.get("note"), l["link"]]
     if map_url:
         lines.append(f"Kaart: {map_url}")
     return "\n".join(x for x in lines if x)
@@ -1481,6 +1675,7 @@ def listings_payload():
             "reactLink": r["react_link"], "image": r["image"], "lat": r["lat"], "lng": r["lng"],
             "firstSeen": r["first_seen"], "reactedAt": r["reacted_at"], "source": r["source"],
             "position": r["position"], "segment": r["segment"], "reactions": r["reactions"],
+            "priceMax": r["price_max"], "note": r["note"],
             "isNew": (not r["baseline"]) and r["first_seen"] >= cutoff,
             "inBox": in_bbox(r["lat"], r["lng"], bbox),
         })

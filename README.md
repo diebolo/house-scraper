@@ -1,7 +1,8 @@
 # Huis tools
 
 Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen,
-ikwilhuren.nu, mijndak (Regio Amsterdam), Vesteda and BPD Woningfonds, keeps every listing in `listings.db`, and shows them on a map, **Amscanner** (`vbt_map.py` + `map.html`).
+ikwilhuren.nu, mijndak (Regio Amsterdam), Vesteda, BPD Woningfonds, Bouwinvest and Heimstaden, plus the new-build
+rental projects of nieuwbouw-in-amsterdam.nl, keeps every listing in `listings.db`, and shows them on a map, **Amscanner** (`vbt_map.py` + `map.html`).
 
 ## The map
 
@@ -9,12 +10,14 @@ ikwilhuren.nu, mijndak (Regio Amsterdam), Vesteda and BPD Woningfonds, keeps eve
 - Sort by discovery date (newest / oldest first), price, rooms or m². Filter on website (chips, multi-select,
   double-click a chip to show only that one), "Only new" and "Hide reacted". Filters are remembered per browser.
 - Pin colour = website: vb&t dark blue, Van der Linden orange, NMG Wonen purple, ikwilhuren.nu light blue,
-  Vesteda green, BPD Woningfonds brown, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
+  Vesteda green, BPD Woningfonds brown, Bouwinvest teal, Heimstaden pink, new-build projects black, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
   have a red ring, rented ones are struck through, "onder optie" has a dashed border, outside the box is faded.
 - The stats bar counts what is shown ("12 reacted": still listed, inside the box, passing the filters) and
   "N reacted in total": every listing ever reacted to on any website, also the ones that are no longer listed
   (they stay in `listings.db` with `active=0`; the tooltip says how many).
-- Cards show how many people reacted ("16 reacties", vb&t, BPD Woningfonds and mijndak) and, for mijndak, our queue position
+- New-build projects (Nieuwbouw Amsterdam) are one pin per project with a price range ("€1.600+" on the pin), the
+  number of rental homes and a badge: "inschrijving open" (you can sign up now) or "binnenkort" (dotted pin).
+- Cards show how many people reacted ("16 reacties", vb&t, BPD Woningfonds, Bouwinvest and mijndak) and, for mijndak, our queue position
   ("positie 404 / 467" = our place / reactions). Sort "Fewest reactions" puts listings without a count last.
   The other websites show neither, not even logged in (Van der Linden and NMG use the same EyeMove dossier as
   vb&t, which lists the homes we reacted to without a position).
@@ -185,6 +188,42 @@ are taken over and removed the first time a session is saved.
 - Prices can have cents ("€ 1.072,67"); the card's rounded price ("1.073,-") is used.
 - Labels: `Te huur` → available; `Gereserveerd`, `Verhuurd onder voorbehoud`, `Verhuurd` → rented.
 - Requesting a viewing needs a login on hurenbij.bpdwoningfonds.nl, so the map links to the listing page.
+
+## Bouwinvest
+
+- `wonenbijbouwinvest.nl` (Bouwinvest's homes, rented out by MVGM). The huuraanbod page is a Vue app on a JSON
+  API: `GET /api/search?query=Amsterdam&page=N` (7 per page, `meta.last_page`; `per_page` is ignored).
+  Ids are stored as `bou-<id>`, the link is the item's `url`.
+- `class: "ProjectProperty"` items are homes; `class: "Project"` items are the complexes they are in (in Amsterdam
+  all existing buildings, `constructionType: "existing"`; their "Nog N beschikbaar" units are the homes), skipped.
+- Fields: `price.price`, `price.service_cost`, `price.on_request` ("ja" = no price, skipped),
+  `properties.total_rooms` (0 = not filled in, skipped), `total_sleepingrooms`, `sizes.surface`, `coordinates`,
+  `images.main[0]`, and `properties.total_interested` (stored in `reactions`).
+- Labels (`labels.stickerbar`): `Onder optie` → option, `Per direct beschikbaar` / none → available. No dates.
+- Reacting needs an account on wonenbijbouwinvest.nl, so the map links to the listing.
+
+## Heimstaden
+
+- `heimstaden.com/nl/huurwoningen/` renders **every** Dutch listing as a card (the search filters them in the
+  browser; the `admin-ajax.php` `action=hose_search` call needs the whole form), with `data-latitude` /
+  `data-longitude`, so one GET is enough. Ids are stored as `hei-<object uuid>`.
+- Card fields: `object-card__location` ("Amsterdam / Amsterdam"), `__address`, `__data-prize` ("1.400 euro/maand"),
+  `__data-rooms` (rooms), `__data-size`, `__availability` ("Beschikbaar Direct" or a date). Only listings for rent
+  are shown, so all are `available`. Any property type is kept. Few listings (1 in the whole country on 2026-11-26).
+- Requesting a viewing needs a Heimstaden account, so the map links to the listing.
+
+## Nieuwbouw Amsterdam (new-build projects)
+
+- `nieuwbouw-in-amsterdam.nl/projecten/?fs=&hk[]=h` lists every new-build project with rental homes on one
+  server-rendered page; each card has `data-pid` and `data-posx` (lng) / `data-posy` (lat). Ids are stored as
+  `nia-<project id>`. Cards that link to a partner site (`https://www.nieuwbouw-diemen.nl/...`, Zaanstad,
+  Amstelveen) are other towns, skipped, like everything outside the city.
+- A **project** is stored as one listing: `price` = lowest rent, `price_max` = highest (both empty for
+  "Huurprijs n.n.b."), no rooms or m² (many home types), `note` = district · rental homes · m² range · dates ·
+  offer. Kept when the price range overlaps ours or is not known; rooms are not checked.
+- "Beschikbaar aanbod: N" → `available` (you can sign up now; N can include homes for sale),
+  "Toekomstig aanbod" → `upcoming`.
+- Signing up happens on each project's own site, linked from the project page, so the map links there.
 
 ## mijndak (Regio Amsterdam)
 
