@@ -1390,7 +1390,9 @@ def listings_payload():
     with db() as con:
         last = con.execute("SELECT at FROM scrapes ORDER BY id DESC LIMIT 1").fetchone()
         rows = con.execute("SELECT * FROM listings WHERE active=1").fetchall()
-        gone_reacted = con.execute("SELECT COUNT(*) FROM listings WHERE active=0 AND reacted_at IS NOT NULL").fetchone()[0]
+        # every listing we ever reacted to, also the ones that are no longer on their website
+        total_reacted, gone_reacted = con.execute("""SELECT COUNT(*), COALESCE(SUM(active=0), 0) FROM listings
+                                                     WHERE reacted_at IS NOT NULL""").fetchone()
         last_scrapes = con.execute("""SELECT source, at, found FROM scrapes
                                       WHERE id IN (SELECT MAX(id) FROM scrapes GROUP BY source)""").fetchall()
     out = []
@@ -1406,7 +1408,7 @@ def listings_payload():
             "inBox": in_bbox(r["lat"], r["lng"], bbox),
         })
     return {"scrapedAt": last["at"] if last else None, "bbox": bbox, "defaultBbox": BBOX, "newHours": NEW_HOURS,
-            "goneReacted": gone_reacted, "listings": out,
+            "goneReacted": gone_reacted, "totalReacted": total_reacted, "listings": out,
             # per website: its domain and the last successful scrape (a failed scrape stores nothing)
             "sources": {src: {"site": SCRAPERS[src][0],
                               **next(({"lastScrape": s["at"], "found": s["found"]} for s in last_scrapes

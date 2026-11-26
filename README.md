@@ -11,6 +11,9 @@ ikwilhuren.nu, mijndak (Regio Amsterdam) and Vesteda, keeps every listing in `li
 - Pin colour = website: vb&t dark blue, Van der Linden orange, NMG Wonen purple, ikwilhuren.nu light blue,
   Vesteda green, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
   have a red ring, rented ones are struck through, "onder optie" has a dashed border, outside the box is faded.
+- The stats bar counts what is shown ("12 reacted": still listed, inside the box, passing the filters) and
+  "N reacted in total": every listing ever reacted to on any website, also the ones that are no longer listed
+  (they stay in `listings.db` with `active=0`; the tooltip says how many).
 - Cards show how many people reacted ("16 reacties", vb&t and mijndak) and, for mijndak, our queue position
   ("positie 404 / 467" = our place / reactions). Sort "Fewest reactions" puts listings without a count last.
   The other websites show neither, not even logged in (Van der Linden and NMG use the same EyeMove dossier as

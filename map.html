@@ -476,7 +476,8 @@ function updateStats(shownSorted) {
   const inside = shownSorted.filter(inBox), nOut = shownSorted.length - inside.length;
   const nNew = inside.filter(l => l.isNew).length, nReacted = inside.filter(l => l.reactedAt).length;
   $('stats').innerHTML = `<span><b>${inside.length}</b> listings</span><span><b>${nNew}</b> new (${j.newHours}h)</span>
-    <span><b>${nReacted}</b> reacted</span><span title="Shown faded on the map, not in the list"><b>${nOut}</b> outside box</span>
+    <span><b>${nReacted}</b> reacted</span>
+    <span title="Every listing you ever reacted to, on any website, also the ${j.goneReacted ?? 0} no longer listed"><b>${j.totalReacted ?? 0}</b> reacted in total</span><span title="Shown faded on the map, not in the list"><b>${nOut}</b> outside box</span>
     <span class="right" title="${esc(j.scrapedAt)}">scraped ${j.scrapedAt ? ago(j.scrapedAt) : 'never'}</span>`;
 }
 
