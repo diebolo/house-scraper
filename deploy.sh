@@ -13,7 +13,7 @@ DIR=huis-tools
 cd "$(dirname "$0")"
 
 echo "Copying files to $HOST:$DIR ..."
-scp -q vbt_map.py map.html vbt-reageer.user.js secrets.sh secrets.example.json "$HOST:$DIR/"
+scp -q vbt_map.py map.html vbt-reageer.user.js stations_10min.geojson secrets.sh secrets.example.json "$HOST:$DIR/"
 
 echo "Restarting vbt-map.service ..."
 # sudo -n: fail instead of waiting for a password (a passwordless rule for this one command is in

@@ -271,6 +271,8 @@
       </select>
       <span class="chip toggle" id="onlyNew" role="button" tabindex="0">Only new</span>
       <span class="chip toggle" id="hideReacted" role="button" tabindex="0">Hide reacted</span>
+      <span class="chip toggle" id="nearStation" role="button" tabindex="0"
+            title="Use the area within 10 minutes by bike of Amsterdam Centraal, Sloterdijk, Lelylaan or Zuid instead of the box">🚲 10 min from a station</span>
     </div>
     <div class="row">
       <span class="label">Websites</span>
@@ -349,7 +351,8 @@ let bbox = null, editing = false, handles = L.layerGroup().addTo(map), lastPaylo
 let hiddenSrc = new Set(JSON.parse(pref('ams-hiddenSources') || '[]'));
 let activeId = null;
 // [min_lng, min_lat, max_lng, max_lat]
-const inBox = l => !!bbox && l.lat != null && l.lng != null &&
+// "inside": in the box, or with "🚲 10 min from a station" on, in a station's cycling area (computed by the server)
+const inBox = l => isOn('nearStation') ? !!l.nearStation : !!bbox && l.lat != null && l.lng != null &&
   l.lat >= bbox[1] && l.lat <= bbox[3] && l.lng >= bbox[0] && l.lng <= bbox[2];
 const isOn = id => $(id).classList.contains('on');
 
@@ -369,7 +372,8 @@ const facts = l => `<div class="facts"><span class="price">${priceText(l)}${l.pr
     ${l.rooms ? `<span>${l.rooms} kamers</span>` : ''}${l.surface ? `<span>${l.surface} m²</span>` : ''}
     ${l.position ? `<span class="pos" title="our provisional place in the queue / how many reacted">positie ${l.position}${l.reactions ? ` / ${l.reactions}` : ''}</span>`
       : l.reactions != null ? `<span class="pos" title="how many people reacted">${l.reactions} reacties</span>` : ''}
-    ${l.available ? `<span>${avail(l.available)}</span>` : ''}</div>${l.note ? `<div class="meta">${esc(l.note)}</div>` : ''}`;
+    ${l.available ? `<span>${avail(l.available)}</span>` : ''}
+    ${l.nearStation ? `<span title="within 10 minutes by bike of ${esc(l.nearStation)}">🚲 ${esc(l.nearStation.replace('Amsterdam ', ''))}</span>` : ''}</div>${l.note ? `<div class="meta">${esc(l.note)}</div>` : ''}`;
 const seen = l => `<div class="meta" title="first seen ${esc(l.firstSeen)}">found ${ago(l.firstSeen)}` +
                   (l.reactedAt ? ` · reacted ${fmtDate(l.reactedAt)}` : '') + '</div>';
 
@@ -426,7 +430,7 @@ function render() {
   const key = $('sort').value, dir = key[0] === '-' ? -1 : 1, k = key.replace('-', '');
   const hideReacted = isOn('hideReacted'), onlyNew = isOn('onlyNew');
   const shown = data.filter(l => sourceShown(l) && !(hideReacted && l.reactedAt) && !(onlyNew && !l.isNew));
-  $('filtersBtn').querySelector('.badge').textContent = (hideReacted + onlyNew + (hiddenSrc.size > 0)) || '';
+  $('filtersBtn').querySelector('.badge').textContent = (hideReacted + onlyNew + isOn('nearStation') + (hiddenSrc.size > 0)) || '';
   const cmp = (a, b) => typeof a[k] === 'string' || typeof b[k] === 'string'
     ? String(a[k] ?? '').localeCompare(String(b[k] ?? ''))
     : k === 'reactions' ? (a[k] ?? Infinity) - (b[k] ?? Infinity) || 0   // unknown counts last
@@ -501,7 +505,7 @@ function updateStats(shownSorted) {
   const nNew = inside.filter(l => l.isNew).length, nReacted = inside.filter(l => l.reactedAt).length;
   $('stats').innerHTML = `<span><b>${inside.length}</b> listings</span><span><b>${nNew}</b> new (${j.newHours}h)</span>
     <span><b>${nReacted}</b> reacted</span>
-    <span title="Every listing you ever reacted to, on any website, also the ${j.goneReacted ?? 0} no longer listed"><b>${j.totalReacted ?? 0}</b> reacted in total</span><span title="Shown faded on the map, not in the list"><b>${nOut}</b> outside box</span>
+    <span title="Every listing you ever reacted to, on any website, also the ${j.goneReacted ?? 0} no longer listed"><b>${j.totalReacted ?? 0}</b> reacted in total</span><span title="Shown faded on the map, not in the list"><b>${nOut}</b> outside ${isOn('nearStation') ? 'station area' : 'box'}</span>
     <span class="right" title="${esc(j.scrapedAt)}">scraped ${j.scrapedAt ? ago(j.scrapedAt) : 'never'}</span>`;
 }
 
@@ -551,12 +555,31 @@ legend.onAdd = () => {
 };
 legend.addTo(map);
 
+// ---------------------------------------------------------------- 10 minutes by bike from a station
+// stations_10min.geojson: one polygon per station (computed once, see README). Shown while the toggle is on,
+// and then the box outline is faded: the area replaces the box for the list, the faded pins and the stats.
+let stationLayer = null;
+async function drawStations() {
+  const on = isOn('nearStation');
+  if (on && !stationLayer) {
+    const fc = await (await fetch('stations_10min.geojson')).json();
+    stationLayer = L.geoJSON(fc, { interactive: false,
+      style: { color: '#2f9e44', weight: 1.5, fillColor: '#40c057', fillOpacity: .12 } });
+    fc.features.forEach(f => L.circleMarker([f.properties.lat, f.properties.lng],
+      { radius: 6, color: '#fff', weight: 2, fillColor: '#2f9e44', fillOpacity: 1 })
+      .bindTooltip(f.properties.station.replace('Amsterdam ', '') + ' (10 min 🚲)').addTo(stationLayer));
+  }
+  if (stationLayer) on ? stationLayer.addTo(map) : stationLayer.remove();
+  if (boxLayer) boxLayer.setStyle({ opacity: on ? .25 : 1 });
+}
+
 // ---------------------------------------------------------------- adjustable box
 const boxLatLngs = b => [[b[1], b[0]], [b[3], b[2]]];
 function drawBox() {
   if (!bbox) return;
   if (!boxLayer) boxLayer = L.rectangle(boxLatLngs(bbox),
-    { color: '#1c7ed6', weight: 2, dashArray: '6 4', fill: false, interactive: false }).addTo(map);
+    { color: '#1c7ed6', weight: 2, dashArray: '6 4', fill: false, interactive: false,
+      opacity: isOn('nearStation') ? .25 : 1 }).addTo(map);
   else boxLayer.setBounds(boxLatLngs(bbox));
   handles.clearLayers();
   if (!editing) return;
@@ -609,10 +632,10 @@ async function load() {
 // ---------------------------------------------------------------- controls
 $('sort').value = pref('ams-sort') || 'price';
 $('sort').onchange = () => { pref('ams-sort', $('sort').value); render(); };
-['hideReacted', 'onlyNew'].forEach(id => {
+['hideReacted', 'onlyNew', 'nearStation'].forEach(id => {
   const el = $(id);
   el.classList.toggle('on', pref('vbt-' + id) === '1');
-  const toggle = () => { el.classList.toggle('on'); pref('vbt-' + id, isOn(id) ? '1' : '0'); render(); };
+  const toggle = () => { el.classList.toggle('on'); pref('vbt-' + id, isOn(id) ? '1' : '0'); drawStations(); render(); };
   el.onclick = toggle;
   el.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } };
 });
@@ -742,6 +765,7 @@ document.addEventListener('mouseup', e => {
 }, true);
 
 load().catch(err => $('stats').textContent = 'Failed to load listings.json: ' + err);
+drawStations().catch(err => showToast('Could not load the station areas: ' + esc(String(err))));
 </script>
 </body>
 </html>

@@ -21,8 +21,23 @@ rental projects of nieuwbouw-in-amsterdam.nl, keeps every listing in `listings.d
   ("positie 404 / 467" = our place / reactions). Sort "Fewest reactions" puts listings without a count last.
   The other websites show neither, not even logged in (Van der Linden and NMG use the same EyeMove dossier as
   vb&t, which lists the homes we reacted to without a position).
+- "🚲 10 min from a station" (filter chip) swaps the box for the area within 10 minutes by bike of Amsterdam
+  Centraal, Sloterdijk, Lelylaan or Zuid: the list, the faded pins and the stats then use that area, which is
+  drawn in green (the box outline fades). Cards in the area say which station ("🚲 Lelylaan"). New-listing alerts
+  still go out for the box, with a line "🚲 Cyclable: within 10 min of Lelylaan" or "🚲 Not cyclable: ..."
+  (none when the listing has no coordinates).
 - "ⓘ Websites" lists every website with its listings count, last successful scrape and what it can do
   (instant react, reacted synced, queue position, login needed). The capabilities are in `SOURCE` in `map.html`.
+
+### Near a station (stations_10min.geojson)
+
+- One polygon per station, computed **once** (2026-11-26) with the public Valhalla isochrone API
+  (`valhalla1.openstreetmap.de/isochrone`, `costing: bicycle` = a hybrid bike at 18 km/h, `contours: [{time: 10}]`,
+  `denoise: 0.5`, `generalize: 25`), from the station coordinates in each feature's properties. It reaches about
+  2 km (up to ~2.9 km); the IJ cuts Centraal's area off to the north. Committed in git and copied by `deploy.sh`.
+- The server tests every listing against it (`near_station()`, ray casting, no dependencies) and sends
+  `nearStation` (the station's name or null) in `listings.json`; the map loads the file only to draw it.
+- To change the stations or the minutes, run the same request again (one GET per station) and rewrite the file.
 
 ## Deployment (raspi)
 

@@ -219,6 +219,39 @@ def set_bbox(bbox):
         return tuple(bbox)
 
 
+# 10 minutes by bike from Amsterdam Centraal, Sloterdijk, Lelylaan or Zuid: one polygon per station, computed
+# once with the Valhalla isochrone API (see README, "Near a station"); the map can use it instead of the box.
+STATION_AREAS = os.path.join(HERE, "stations_10min.geojson")
+_station_areas = None
+
+
+def _in_ring(x, y, ring):
+    inside = False
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:] + ring[:1]):
+        if (y1 > y) != (y2 > y) and x < (x2 - x1) * (y - y1) / (y2 - y1) + x1:
+            inside = not inside
+    return inside
+
+
+def near_station(lat, lng):
+    """The station whose 10-minute cycling area holds this point, or None."""
+    global _station_areas
+    if _station_areas is None:
+        try:
+            with open(STATION_AREAS) as f:
+                _station_areas = json.load(f)["features"]
+        except (OSError, ValueError, KeyError):
+            _station_areas = []
+    if lat is None or lng is None:
+        return None
+    for feat in _station_areas:
+        g = feat["geometry"]
+        for poly in (g["coordinates"] if g["type"] == "MultiPolygon" else [g["coordinates"]]):
+            if _in_ring(lng, lat, poly[0]) and not any(_in_ring(lng, lat, hole) for hole in poly[1:]):
+                return feat["properties"]["station"]
+    return None
+
+
 def in_bbox(lat, lng, bbox):
     min_lng, min_lat, max_lng, max_lat = bbox
     return lat is not None and lng is not None and min_lat <= lat <= max_lat and min_lng <= lng <= max_lng
@@ -1355,7 +1388,12 @@ def notify_message(l, map_url):
                                     f"{l['surface']} m²" if l.get("surface") else None) if x)
     if l.get("price") and l.get("price_max"):   # new-build project: a price range
         details = details.replace(f"€{l['price']:,}".replace(",", "."), f"€{l['price']:,}–{l['price_max']:,}".replace(",", "."))
-    lines = [f"🏠 Nieuw bij {SOURCE_NAMES.get(l['source'], l['source'])}: {l['address']}", details, l.get("note"), l["link"]]
+    station = near_station(l.get("lat"), l.get("lng"))
+    bike = None if l.get("lat") is None else (   # no coordinates: unknown, no line
+        f"🚲 Cyclable: within 10 min of {station.replace('Amsterdam ', '')}" if station
+        else "🚲 Not cyclable: more than 10 min from Centraal, Sloterdijk, Lelylaan and Zuid")
+    lines = [f"🏠 Nieuw bij {SOURCE_NAMES.get(l['source'], l['source'])}: {l['address']}", details, bike, l.get("note"),
+             l["link"]]
     if map_url:
         lines.append(f"Kaart: {map_url}")
     return "\n".join(x for x in lines if x)
@@ -1678,6 +1716,7 @@ def listings_payload():
             "priceMax": r["price_max"], "note": r["note"],
             "isNew": (not r["baseline"]) and r["first_seen"] >= cutoff,
             "inBox": in_bbox(r["lat"], r["lng"], bbox),
+            "nearStation": near_station(r["lat"], r["lng"]),
         })
     return {"scrapedAt": last["at"] if last else None, "bbox": bbox, "defaultBbox": BBOX, "newHours": NEW_HOURS,
             "goneReacted": gone_reacted, "totalReacted": total_reacted, "listings": out,
@@ -1722,7 +1761,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self.send_json({"ok": True})
             except Exception as e:  # noqa: BLE001
                 return self.send_json({"ok": False, "error": str(e)}, 500)
-        elif path not in ("/map.html", "/listings.csv", "/vbt-reageer.user.js"):
+        elif path not in ("/map.html", "/listings.csv", "/vbt-reageer.user.js", "/stations_10min.geojson"):
             return self.send_error(404)
         return super().do_GET()
 
