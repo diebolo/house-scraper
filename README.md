@@ -10,7 +10,7 @@ rental projects of nieuwbouw-in-amsterdam.nl, keeps every listing in `listings.d
 - Sort by discovery date (newest / oldest first), price, rooms or m². Filter on website (chips, multi-select,
   double-click a chip to show only that one), "Only new" and "Hide reacted". Filters are remembered per browser.
 - Pin colour = website: vb&t dark blue, Van der Linden orange, NMG Wonen purple, ikwilhuren.nu light blue,
-  Vesteda green, BPD Woningfonds brown, Bouwinvest teal, Heimstaden pink, new-build projects black, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
+  Vesteda green, BPD Woningfonds brown, Bouwinvest mint, Heimstaden hot pink, new-build projects lime, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
   have a red ring, rented ones are struck through, "onder optie" has a dashed border, outside the box is faded.
 - The stats bar counts what is shown ("12 reacted": still listed, inside the box, passing the filters) and
   "N reacted in total": every listing ever reacted to on any website, also the ones that are no longer listed
