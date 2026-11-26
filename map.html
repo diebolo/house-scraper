@@ -256,6 +256,7 @@
         <option value="-price">Price ↓</option>
         <option value="-rooms">Rooms ↓</option>
         <option value="-surface">m² ↓</option>
+        <option value="reactions">Fewest reactions</option>
       </select>
       <span class="chip toggle" id="onlyNew" role="button" tabindex="0">Only new</span>
       <span class="chip toggle" id="hideReacted" role="button" tabindex="0">Hide reacted</span>
@@ -283,17 +284,17 @@
 // cls: colour class (see .src-* in the CSS). caps: shown in the Websites panel (docs: set by hand when
 // the site's README section is complete).
 const SOURCE = {
-  vbt: { name: 'vb&amp;t', cls: 'src-vbt', caps: { instant: false, synced: 'userscript', position: false, login: false, docs: false },
+  vbt: { name: 'vb&amp;t', cls: 'src-vbt', caps: { instant: false, synced: 'userscript', position: false, reactions: true, login: false, docs: false },
          react: 'Opens the react form (it has a captcha). The vbt-reageer userscript fills it in and marks the listing reacted after you submit.' },
-  vdl: { name: 'Van der Linden', cls: 'src-vdl', caps: { instant: true, synced: true, position: false, login: false, docs: false },
+  vdl: { name: 'Van der Linden', cls: 'src-vdl', caps: { instant: true, synced: true, position: false, reactions: false, login: false, docs: false },
          react: 'One click: the Pi reacts with your IDD account, also from the phone and with Ctrl + drag.' },
-  nmg: { name: 'NMG Wonen', cls: 'src-nmg', caps: { instant: false, synced: false, position: false, login: true, docs: false },
+  nmg: { name: 'NMG Wonen', cls: 'src-nmg', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
          react: 'Opens the react form on mijnklantdossier.nl; needs a login there. Mark it reacted yourself.' },
-  ikw: { name: 'ikwilhuren.nu', cls: 'src-ikw', caps: { instant: false, synced: false, position: false, login: true, docs: false },
+  ikw: { name: 'ikwilhuren.nu', cls: 'src-ikw', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
          react: 'Opens the listing; reacting needs an ikwilhuren.nu login. Mark it reacted yourself.' },
-  ves: { name: 'Vesteda', cls: 'src-ves', caps: { instant: false, synced: false, position: false, login: true, docs: false },
+  ves: { name: 'Vesteda', cls: 'src-ves', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
          react: 'Opens the listing; "Direct inschrijven" needs a mijn.vesteda.com login. Mark it reacted yourself.' },
-  md:  { name: 'mijndak', cls: 'src-md-social', caps: { instant: false, synced: true, position: true, login: true, docs: false },
+  md:  { name: 'mijndak', cls: 'src-md-social', caps: { instant: false, synced: true, position: true, reactions: true, login: true, docs: false },
          react: 'Opens the listing; reacting needs a WoningNet login. Only listings we may react to are scraped; ' +
                 'reactions and the queue position are read back from the site. Gold = social housing, white = middenhuur / vrije sector.' },
 };
@@ -342,7 +343,8 @@ const badges = l => (l.isNew ? '<span class="badge new">NEW</span>' : '') +
                     (l.status === 'rentinuse' ? '<span class="badge rented">verhuurd</span>' : '');
 const facts = l => `<div class="facts"><span class="price">${euro(l.price)}<small> /mnd</small></span>
     <span>${l.rooms} kamers</span>${l.surface ? `<span>${l.surface} m²</span>` : ''}
-    ${l.position ? `<span class="pos">positie ${l.position}</span>` : ''}
+    ${l.position ? `<span class="pos" title="our provisional place in the queue / how many reacted">positie ${l.position}${l.reactions ? ` / ${l.reactions}` : ''}</span>`
+      : l.reactions != null ? `<span class="pos" title="how many people reacted">${l.reactions} reacties</span>` : ''}
     ${l.available ? `<span>${avail(l.available)}</span>` : ''}</div>`;
 const seen = l => `<div class="meta" title="first seen ${esc(l.firstSeen)}">found ${ago(l.firstSeen)}` +
                   (l.reactedAt ? ` · reacted ${fmtDate(l.reactedAt)}` : '') + '</div>';
@@ -402,7 +404,9 @@ function render() {
   const shown = data.filter(l => sourceShown(l) && !(hideReacted && l.reactedAt) && !(onlyNew && !l.isNew));
   $('filtersBtn').querySelector('.badge').textContent = (hideReacted + onlyNew + (hiddenSrc.size > 0)) || '';
   const cmp = (a, b) => typeof a[k] === 'string' || typeof b[k] === 'string'
-    ? String(a[k] ?? '').localeCompare(String(b[k] ?? '')) : (a[k] ?? 0) - (b[k] ?? 0);
+    ? String(a[k] ?? '').localeCompare(String(b[k] ?? ''))
+    : k === 'reactions' ? (a[k] ?? Infinity) - (b[k] ?? Infinity) || 0   // unknown counts last
+    : (a[k] ?? 0) - (b[k] ?? 0);
   // new listings first (the date sorts already order by discovery), then the chosen sort
   const sorted = [...shown].sort((a, b) => (k === 'firstSeen' ? 0 : b.isNew - a.isNew) || dir * cmp(a, b));
   layer.clearLayers(); markers = {};
@@ -492,6 +496,7 @@ function renderProviders() {
       ${cell(p.caps.instant, 'one click')}
       ${cell(p.caps.synced, 'automatic', 'mark by hand')}
       ${cell(p.caps.position)}
+      ${cell(p.caps.reactions)}
       ${p.caps.login ? '<td class="c">yes</td>' : `<td class="c no">no${s === 'vbt' ? '<small>captcha</small>' : s === 'vdl' ? '<small>Pi logs in</small>' : ''}</td>`}
       ${cell(p.caps.docs)}
       <td class="c" title="${esc(info.lastScrape || '')}">${info.lastScrape ? ago(info.lastScrape) : '<span class="no">never</span>'}</td>
@@ -499,7 +504,7 @@ function renderProviders() {
   }).join('');
   $('providersBody').innerHTML = `<table class="caps"><thead><tr>
       <th>Website</th><th class="c">Listings</th><th class="c">Instant react</th><th class="c">Reacted synced</th>
-      <th class="c">Queue position</th><th class="c">Login to react</th><th class="c">Docs complete</th><th class="c">Last scrape</th></tr></thead>
+      <th class="c">Queue position</th><th class="c">Reactions count</th><th class="c">Login to react</th><th class="c">Docs complete</th><th class="c">Last scrape</th></tr></thead>
     <tbody>${rows}</tbody></table>`;
 }
 $('providersBtn').onclick = () => { renderProviders(); $('providers').showModal(); };

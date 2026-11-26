@@ -23,6 +23,8 @@ Filters:
 
 Database (listings.db) keeps every listing ever seen:
   first_seen / last_seen  -> what is new, what disappeared
+  reactions / position    -> how many people reacted (vb&t; mijndak logged in) and our place in
+                             the queue (mijndak logged in); the other sites do not show either
   reacted_at              -> set by the map ("Mark reacted") or automatically by
                              the vbt-reageer userscript after a successful submit
 
@@ -142,6 +144,7 @@ def init_db():
             reacted_at      TEXT,
             source          TEXT NOT NULL DEFAULT 'vbt',
             position        INTEGER,                     -- our provisional place in the queue (mijndak)
+            reactions       INTEGER,                     -- how many people reacted (vb&t, mijndak logged in)
             segment         TEXT                         -- mijndak: Sociale huur | Middenhuur | Vrije sector
         );
         CREATE TABLE IF NOT EXISTS settings (
@@ -162,7 +165,7 @@ def init_db():
             if "source" not in cols:
                 con.execute(f"ALTER TABLE {table} ADD COLUMN source TEXT NOT NULL DEFAULT 'vbt'")
         cols = {r[1] for r in con.execute("PRAGMA table_info(listings)")}
-        for col in ("position INTEGER", "segment TEXT"):
+        for col in ("position INTEGER", "segment TEXT", "reactions INTEGER"):
             if col.split()[0] not in cols:
                 con.execute(f"ALTER TABLE listings ADD COLUMN {col}")
 
@@ -238,6 +241,7 @@ def scrape_vbt():
                 "image": (BASE + h["image"]) if h.get("image") else None,
                 "lat": lat,
                 "lng": lng,
+                "reactions": h.get("interestedParties"),  # "N geïnteresseerden" on the site
             }
         page += 1
         time.sleep(0.5)  # be polite
@@ -639,6 +643,8 @@ def scrape_md():
             # and whether we reacted already
             "position": int(item["VoorlopigePositie"] or 0) or None,
             "reacted": bool(item["HeeftGereageerd"]),
+            # logged in only (0 logged out): how many reacted, also for lottery listings without a position
+            "reactions": int(item.get("AantalReactiesOpPublicatie") or 0) or None,
             "segment": item["PublicatieModule"],  # Sociale huur | Middenhuur | Vrije sector
         }
     print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
@@ -999,21 +1005,21 @@ def store(source, listings):
         known = {r[0] for r in con.execute("SELECT woning_id FROM listings")}
         added, new = 0, []
         for l in listings:
-            l = {"position": None, "segment": None, **l}
+            l = {"position": None, "segment": None, "reactions": None, **l}
             if l["woning_id"] in known:
                 con.execute("""UPDATE listings SET address=:address, price=:price, service_charges=:service_charges,
                                rooms=:rooms, surface=:surface, status=:status, available=:available, link=:link,
                                react_link=:react_link, image=:image, lat=:lat, lng=:lng, position=:position,
-                               segment=:segment, last_seen=:ts, active=1, source=:source WHERE woning_id=:woning_id""",
+                               segment=:segment, reactions=:reactions, last_seen=:ts, active=1, source=:source WHERE woning_id=:woning_id""",
                             {**l, "ts": ts, "source": source})
             else:
                 added += 1
                 con.execute("""INSERT INTO listings (woning_id, address, price, service_charges, rooms, surface,
                                status, available, link, react_link, image, lat, lng, position, segment,
-                               first_seen, last_seen, active, baseline, source)
+                               reactions, first_seen, last_seen, active, baseline, source)
                                VALUES (:woning_id, :address, :price, :service_charges, :rooms, :surface, :status,
-                               :available, :link, :react_link, :image, :lat, :lng, :position, :segment, :ts, :ts, 1,
-                               :baseline, :source)""",
+                               :available, :link, :react_link, :image, :lat, :lng, :position, :segment,
+                               :reactions, :ts, :ts, 1, :baseline, :source)""",
                             {**l, "ts": ts, "baseline": 1 if first_run else 0, "source": source})
                 if not first_run:
                     new.append({**l, "source": source})
@@ -1395,7 +1401,7 @@ def listings_payload():
             "status": r["status"], "available": r["available"], "link": r["link"],
             "reactLink": r["react_link"], "image": r["image"], "lat": r["lat"], "lng": r["lng"],
             "firstSeen": r["first_seen"], "reactedAt": r["reacted_at"], "source": r["source"],
-            "position": r["position"], "segment": r["segment"],
+            "position": r["position"], "segment": r["segment"], "reactions": r["reactions"],
             "isNew": (not r["baseline"]) and r["first_seen"] >= cutoff,
             "inBox": in_bbox(r["lat"], r["lng"], bbox),
         })

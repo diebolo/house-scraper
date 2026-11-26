@@ -11,6 +11,10 @@ ikwilhuren.nu, mijndak (Regio Amsterdam) and Vesteda, keeps every listing in `li
 - Pin colour = website: vb&t dark blue, Van der Linden orange, NMG Wonen purple, ikwilhuren.nu light blue,
   Vesteda green, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
   have a red ring, rented ones are struck through, "onder optie" has a dashed border, outside the box is faded.
+- Cards show how many people reacted ("16 reacties", vb&t and mijndak) and, for mijndak, our queue position
+  ("positie 404 / 467" = our place / reactions). Sort "Fewest reactions" puts listings without a count last.
+  The other websites show neither, not even logged in (Van der Linden and NMG use the same EyeMove dossier as
+  vb&t, which lists the homes we reacted to without a position).
 - "ⓘ Websites" lists every website with its listings count, last successful scrape and what it can do
   (instant react, reacted synced, queue position, login needed). The capabilities are in `SOURCE` in `map.html`.
 
@@ -94,7 +98,9 @@ are taken over and removed the first time a session is saved.
 
 ## vb&t
 
-- JSON API (`/api/properties/search`). Reacting needs a captcha, so it opens the react page;
+- JSON API (`/api/properties/search`). `interestedParties` is the number of reactions (the site shows it
+  as "N geïnteresseerden"), stored in `reactions`. There is no queue position, not in the dossier either.
+  Status `rentreserved` (code 2) is stored as is. Reacting needs a captcha, so it opens the react page;
   `vbt-reageer.user.js` (Tampermonkey) ticks the privacy box, fills the note and, after you submit,
   marks the listing reacted on the Pi.
 - **Accepting a candidacy.** When we are a selected candidate, vb&t mails "Ben je nog steeds geïnteresseerd
@@ -195,7 +201,9 @@ are taken over and removed the first time a session is saved.
   - Logged in, each listing also has our provisional queue position (`VoorlopigePositie`, stored in the
     `position` column and shown as "positie N" on the map; `0` = not known, e.g. vrije sector or lottery)
     and `HeeftGereageerd`: when that is true the listing is marked reacted (only marked, never unmarked,
-    so a manual mark on the map stays).
+    so a manual mark on the map stays). `AantalReactiesOpPublicatie` is the number of reactions (stored in
+    `reactions`; also set for lottery listings, which have no position). The site shows both as
+    "voorlopige positie: N / M". Logged out every count and position is 0.
   - Without the `md` login the logged-out feed is used, as before.
 - Reacting needs a WoningNet / mijndak login, so the map links to the listing page.
 
