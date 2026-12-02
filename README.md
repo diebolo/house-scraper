@@ -56,7 +56,7 @@ Runs on a Raspberry Pi 3 (Debian 13, aarch64), reachable over Tailscale as `rasp
 ### Secrets
 
 All logins and channel settings are in **one JSON file** with a section per site (`vbt`, `vdl`, `nmg`,
-`ikw`, `md`: `username` / `password`) and per channel (`telegram`, `signal`). The template is
+`ikw`, `ves`, `md`: `username` / `password`) and per channel (`telegram`, `signal`). The template is
 `secrets.example.json`. So far `vdl` (reacting) and `md` (only listings we may react to) are used by the code; the other logins are stored for later.
 
 On the Pi it is a **systemd credential**, encrypted at rest:
@@ -79,7 +79,7 @@ From the laptop, `ssh -t` so sudo and the editor get a terminal:
 
 ```sh
 ssh -t raspi 'cd huis-tools && ./secrets.sh show'        # print all secrets
-ssh -t raspi 'cd huis-tools && ./secrets.sh show vdl'    # one section: vbt vdl nmg ikw md telegram signal
+ssh -t raspi 'cd huis-tools && ./secrets.sh show vdl'    # one section: vbt vdl nmg ikw ves md telegram signal
 ssh -t raspi 'cd huis-tools && ./secrets.sh edit'        # change or add a password (nano; EDITOR=vi to change)
 ssh -t raspi 'cd huis-tools && ./secrets.sh run --test-notify'     # vbt_map.py CLI commands with the secrets
 ssh -t raspi 'cd huis-tools && ./secrets.sh run --telegram-chats'
@@ -168,7 +168,19 @@ are taken over and removed the first time a session is saved.
   (a tenant has already been chosen, so there is no "option" state).
 - The feed leaves out "Externe link" listings (reacting on the landlord's own site, e.g. BPD Woningfonds);
   those are scraped from the landlord's site instead (see *BPD Woningfonds*).
-- Reacting needs a login on ikwilhuren.nu, so the map links to the listing page.
+- **Reacting:** the map's "⚡ Bezichtiging aanvragen" button lets the server request a viewing (`mvgm_react()`,
+  POST `/api/mvgm-react`). It logs in with the `ikw` username/password (plain form with a `_token`, no captcha; session
+  in `cookies.txt`) and gets `/bezichtigingsaanvraag/<uuid>/`: one form with four tabs, prefilled from the account. It is
+  posted once as the last tab, with `remarks` from the `ikw` secrets in "Eventuele opmerkingen" (`AlgemeneOpmerking`).
+  Documents must already be on file, and payslips may not be older than 3 months, so keep the account up to date.
+- The site limits the number of requests ("U kunt nog N extra aanvragen doen"), so other homes in the complex are
+  never ticked and Ctrl+drag only opens the listings in tabs.
+- Dry run: `./secrets.sh run --mvgm-react ikw-<id>` logs in and lists the fields it would send; `--really` sends them.
+  The form and the answer are saved as `<src>_form.html` / `<src>_result.html` on the Pi (gitignored, personal data).
+  Opening the form can list the home as "Interesse" under Mijn reacties (no request yet), also in a dry run.
+- A home whose overview entry (`/mijnwoning/`, on Vesteda `/`) says "Aanvraag wijzigen" was already requested: it is
+  only marked reacted. After sending, the same entry confirms the request; if it is missing that is an error and the
+  listing is not marked. **Not tested on a real request yet** (`curtab` = `verklaring` is an assumption).
 
 ## Vesteda
 
@@ -185,8 +197,11 @@ are taken over and removed the first time a session is saved.
   so they are left empty.
 - `status` (`UnitStatus` in `app.js`): 1 For rent and 5 New → available; 2 Verhuurd, 3 Verhuurd onder
   voorbehoud, 4 Gereserveerd → rented.
-- Reacting ("Direct inschrijven" on the listing page) needs a login on mijn.vesteda.com, so the map links
-  to the listing page.
+- **Reacting** works as on ikwilhuren.nu (same platform, `mvgm_react()`), with the `ves` secrets: "Direct inschrijven"
+  goes to `hurenbij.vesteda.com` (not mijn.vesteda.com, which is for tenants). The unit's uuid comes from the
+  `hurenbij.vesteda.com/?p[]=<uuid>` link on the listing page; the request form is `/aanvraag/<uuid>`.
+  Same form as ikwilhuren.nu plus a declaration ("Ja, ik verklaar dit formulier naar waarheid te hebben ingevuld",
+  `akkoord_a`); it is only ticked with `"agree": true` in the `ves` secrets, otherwise nothing is sent.
 
 ## BPD Woningfonds
 
@@ -335,7 +350,14 @@ needs no phone number of its own. Without a `telegram` token in the secrets noth
 - Bot created with @BotFather (`/newbot`), which gives the token.
 - `telegram` section of the secrets: `{"token": ..., "chat_id": ..., "map_url": "https://raspi.tail3ad68b.ts.net/"}`
   (`chat_id` may be a list, e.g. for a second person or a group with the bot in it).
-- To find the chat id: send the bot a message, then `./secrets.sh run --telegram-chats` on the Pi.
+- **React button:** messages about Van der Linden, ikwilhuren.nu and Vesteda homes have a "⚡" button that reacts like
+  the one on the map. It is a callback button: the press goes to Telegram and the server picks it up by long polling
+  (`telegram_watch()`, `getUpdates`), so the phone does not need Tailscale and the Pi needs no open port. Presses
+  only count from a chat in `chat_id`, but from every member of that group. The button then shows
+  "✅ Gereageerd (name)", or comes back with a ❌ reply saying why it failed.
+- To find the chat id: send the bot a message (in a group: `/start@<botname>`) and look for `message from chat_id` in
+  `journalctl -u vbt-map.service`. `./secrets.sh run --telegram-chats` only works while the service is stopped
+  (Telegram allows one `getUpdates` poller).
 - `./secrets.sh run --test-notify` sends a test message to every configured channel.
 
 ## Signal notifications

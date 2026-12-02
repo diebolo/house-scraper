@@ -8,3 +8,5 @@ signal.conf
 telegram.conf
 secrets.json
 vbt_options*.html
+ikw_*.html
+ves_*.html

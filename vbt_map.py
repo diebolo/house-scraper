@@ -45,6 +45,7 @@ Usage:
   python3 vbt_map.py --telegram-chats  # find the telegram chat_id for the secrets
   python3 vbt_map.py --test-notify     # send a test message via Signal / Telegram
   python3 vbt_map.py --mail-dump 'FROM "x@y.nl"'  # show the newest matching email and its links
+  python3 vbt_map.py --mvgm-react ikw-64286  # ikwilhuren.nu / Vesteda: show the viewing request (--really sends it)
   python3 vbt_map.py --vbt-accept     # log in to vb&t, show the accept buttons (--really clicks)
   (on the Pi: ./secrets.sh run --test-notify, so the encrypted secrets are available)
 
@@ -94,6 +95,7 @@ MD_SKIP_DOELGROEP = {"Senioren"}
 VES_BASE = "https://www.vesteda.com"
 VES_SEARCH = VES_BASE + "/api/units/search/facet"   # the search page's JSON API (vesteda.apiUrl + /search/facet)
 VES_CENTER = (52.3676, 4.9041)                       # search around Amsterdam centre ...
+VES_HIRE = "https://hurenbij.vesteda.com"             # where Vesteda takes the viewing requests (MVGM platform)
 VES_RADIUS = 20                                      # ... in km; the city is filtered locally
 # UnitStatus in the site's app.js: 1 ForRent, 2 Rented, 3 RentedWithReservation, 4 Reserved, 5 New
 VES_RENTED = {2, 3, 4}
@@ -541,7 +543,7 @@ def scrape_ves():
             "status": "rentinuse" if item.get("status") in VES_RENTED else "available",
             "available": None,         # only on the listing page
             "link": url,
-            "react_link": url,         # "Direct inschrijven" needs a mijn.vesteda.com login
+            "react_link": url,         # "Direct inschrijven" needs a hurenbij.vesteda.com login
             "image": item.get("imageBig") or item.get("imageSmall") or None,
             "lat": lat,
             "lng": lng,
@@ -1426,6 +1428,123 @@ def vbt_interest_mail(msg):
     return f"{result}\n{link}"
 
 
+# ---------------------------------------------------------------- ikwilhuren.nu and Vesteda: request a viewing
+# Both run on MVGM's platform (same login form). Logged in, the request page is one form with four tabs (on
+# ikwilhuren.nu: naw, woonwerk, documenten, verklaring), prefilled from the account. It is posted once, as the last
+# tab's "Verstuur formulier" does, with our remarks ("remarks" in the site's section of the secrets) in "Eventuele
+# opmerkingen". The documents already on file are hidden fields; the empty file inputs with the same names are left
+# out. Other homes in the same complex ("objvergelijkbaar[]") are never ticked: the number of requests is limited.
+# The account's overview (last field of MVGM_SITES) shows "Aanvraag wijzigen" for a home that was requested: such a
+# request is never changed, and it is how a sent request is confirmed. Opening the form may list the home there as
+# "Interesse". Vesteda's form ends with a declaration ("akkoord_a"), only ticked with "agree": true in the secrets.
+# The form and the answer are saved as <src>_form.html / <src>_result.html (gitignored, personal data).
+MVGM_SITES = {"ikw": ("ikwilhuren.nu", IKW_BASE, IKW_BASE + "/bezichtigingsaanvraag/{}/", IKW_BASE + "/mijnwoning/"),
+              "ves": ("Vesteda", VES_HIRE, VES_HIRE + "/aanvraag/{}/", VES_HIRE + "/")}
+MVGM_SEND = "Verstuur formulier"
+mvgm_lock = threading.Lock()
+
+
+class MvgmError(Exception):
+    pass
+
+
+def parse_page(page):
+    p = PageParser()
+    p.feed(page)
+    return p
+
+
+def mvgm_open(src, url):
+    """GET a page that needs the login; logs in when the session has expired."""
+    name, base = MVGM_SITES[src][:2]
+    final, page = browser_request(url)
+    if 'id="frmLogin"' not in page:
+        return final, page
+    conf = load_secret(src, "username")
+    if not conf or not conf.get("password"):
+        raise MvgmError(f'not configured: fill in "{src}" username and password with ./secrets.sh edit')
+    p = parse_page(page)
+    form = next((f["form"] for f in p.fields if f["name"] == "txtWachtwoord"), None)
+    if form is None:
+        raise MvgmError("login form not recognised")
+    data = {f["name"]: f["value"] for f in p.fields if f["form"] == form and f["name"]}
+    data.update({"txtEmail": conf["username"], "txtWachtwoord": conf["password"]})
+    browser_request(base + "/login", data=data, referer=final)
+    final, page = browser_request(url)
+    if 'id="frmLogin"' in page:
+        raise MvgmError(f"login failed (check the {src} username/password: ./secrets.sh edit)")
+    print(f"  logged in to {name}")
+    return final, page
+
+
+def mvgm_uuid(src, link):
+    """The listing's id on the request site: the end of ikwilhuren.nu's link; on Vesteda's listing page."""
+    if src == "ikw":
+        m = re.search(r"([0-9a-f]{32})/?$", link)
+    else:
+        m = re.search(re.escape(VES_HIRE) + r"/\?p\[\]=([0-9a-f]{32})", get_text(link))
+    if not m:
+        raise MvgmError("no request link on the listing (no longer available, or a changed layout)")
+    return m.group(1)
+
+
+def mvgm_requested(src, uuid):
+    """Whether the account's overview lists a viewing request for this home ("Aanvraag wijzigen")."""
+    _, page = mvgm_open(src, MVGM_SITES[src][3])
+    if "/logout" not in page and "Uitloggen" not in page:
+        raise MvgmError("the account's overview was not recognised")
+    return any(uuid in c["attrs"].get("href", "") and c["label"] == "Aanvraag wijzigen" for c in parse_page(page).clicks)
+
+
+def mvgm_react(woning_id, dry_run=False):
+    """Request a viewing on ikwilhuren.nu or Vesteda. Returns a short message; raises MvgmError."""
+    with db() as con:
+        row = con.execute("SELECT link, source FROM listings WHERE woning_id=?", (woning_id,)).fetchone()
+    if not row or row["source"] not in MVGM_SITES:
+        raise MvgmError(f"unknown ikwilhuren.nu / Vesteda listing {woning_id}")
+    src = row["source"]
+    name, base, request_url, overview = MVGM_SITES[src]
+    remarks = (load_secret(src, "remarks") or {}).get("remarks")
+    if not remarks:
+        raise MvgmError(f'not configured: fill in "remarks" in the "{src}" section with ./secrets.sh edit')
+    agree = (load_secret(src, "agree") or {}).get("agree") is True
+    with mvgm_lock:
+        uuid = mvgm_uuid(src, row["link"])
+        if mvgm_requested(src, uuid):
+            return f"already requested on {name}"
+        url, page = mvgm_open(src, request_url.format(uuid))
+        save_debug(f"{src}_form.html", page)
+        p = parse_page(page)
+        button = next((c for c in p.clicks if MVGM_SEND in (c["label"], c["value"])), None)
+        box = next((f for f in p.fields if f["name"] == "AlgemeneOpmerking"), None)
+        tab = next((f for f in p.fields if f["name"] == "curtab"), None)
+        if not (button and box and tab and button["form"] == box["form"] == tab["form"] >= 0):
+            raise MvgmError("nothing sent, request form not found (already requested, no longer available, or a changed layout)")
+        for f in p.fields:   # a statement to agree to ("Ja, ik verklaar ..."): only with the user's own "agree"
+            if f["form"] == box["form"] and f["type"] == "checkbox" and not f["checked"] and (
+                    "required" in f["attrs"] or (f["name"] or "").startswith("akkoord")):
+                if not (agree and f["name"] == "akkoord_a"):
+                    raise MvgmError(f"nothing sent, the form has a box you must agree to ({f['name']}): "
+                                    f'tick it on the site, or set "agree": true in the "{src}" secrets')
+                f["checked"] = True
+        box["value"], tab["value"] = remarks, "verklaring"
+        try:
+            action, data = submit_click(p, button, url)
+        except VbtError as e:
+            raise MvgmError(str(e)) from None
+        if urllib.parse.urlparse(action).netloc != urllib.parse.urlparse(base).netloc:
+            raise MvgmError(f"nothing sent, the form posts to another site ({action})")
+        data = [(k, v) for k, v in data if k != "objvergelijkbaar[]"]
+        if dry_run:
+            return (f"would post {len(data)} fields to {action}; filled in: "
+                    + ", ".join(dict.fromkeys(k for k, v in data if v and k != "_token")))
+        url, page = browser_request(action, data=data, referer=url)
+        save_debug(f"{src}_result.html", page)
+        if not mvgm_requested(src, uuid):
+            raise MvgmError(f"sent, but {name} does not list the request: check it there")
+    return f"viewing requested on {name}"
+
+
 SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden.nl", scrape_vdl),
             "nmg": ("nmgwonen.nl", scrape_nmg), "ikw": ("ikwilhuren.nu", scrape_ikw),
             "md": ("amsterdam.mijndak.nl", scrape_md), "ves": ("vesteda.com", scrape_ves),
@@ -1548,13 +1667,13 @@ def send_signal(text, conf):
     subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=180)
 
 
-def telegram_call(conf, method, payload=None):
+def telegram_call(conf, method, payload=None, timeout=30):
     """Call the Bot API; returns its "result" or raises RuntimeError with Telegram's description."""
     req = urllib.request.Request(TELEGRAM_API.format(conf["token"], method),
                                  data=json.dumps(payload or {}).encode(),
                                  headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             body = json.load(r)
     except urllib.error.HTTPError as e:  # 400/401/403 carry a JSON description
         try:
@@ -1566,10 +1685,114 @@ def telegram_call(conf, method, payload=None):
     return body["result"]
 
 
-def send_telegram(text, conf):
-    chats = conf["chat_id"] if isinstance(conf["chat_id"], list) else [conf["chat_id"]]
-    for chat in chats:
-        telegram_call(conf, "sendMessage", {"chat_id": chat, "text": text})
+def telegram_chat_ids(conf):
+    return conf["chat_id"] if isinstance(conf["chat_id"], list) else [conf["chat_id"]]
+
+
+def send_telegram(text, conf, markup=None):
+    for chat in telegram_chat_ids(conf):
+        telegram_call(conf, "sendMessage", {"chat_id": chat, "text": text,
+                                            **({"reply_markup": markup} if markup else {})})
+
+
+# ---- react from Telegram: new-listing messages of these sources get a button. A press reaches us as a callback
+# query over getUpdates (long polling), so the phone does not need to reach the Pi (no Tailscale, no webhook).
+TELEGRAM_REACT = {"vdl": "⚡ Reageer (IDD)", "ikw": "⚡ Bezichtiging aanvragen", "ves": "⚡ Bezichtiging aanvragen"}
+telegram_busy, telegram_busy_lock = set(), threading.Lock()
+
+
+def telegram_button(text, data):
+    return {"inline_keyboard": [[{"text": text, "callback_data": data}]]}
+
+
+def telegram_react_markup(woning_id, source, status):
+    if source not in TELEGRAM_REACT or status == "rentinuse":
+        return None
+    return telegram_button(TELEGRAM_REACT[source], f"react:{woning_id}")
+
+
+def telegram_callback(conf, q):
+    """Someone pressed a button: react to the listing and show the result in the chat."""
+    msg = q.get("message") or {}
+    chat, message_id = (msg.get("chat") or {}).get("id"), msg.get("message_id")
+    who = (q.get("from") or {}).get("first_name") or "?"
+
+    def call(method, **payload):   # showing the result is never a reason to stop or repeat reacting
+        try:
+            telegram_call(conf, method, payload)
+        except (RuntimeError, OSError) as e:
+            print(f"  telegram: {method} failed: {e}")
+
+    def answer(text=""):
+        call("answerCallbackQuery", callback_query_id=q["id"], text=text)
+
+    def keyboard(markup):
+        call("editMessageReplyMarkup", chat_id=chat, message_id=message_id, reply_markup=markup)
+
+    if str(chat) not in map(str, telegram_chat_ids(conf)):
+        print(f"  telegram: button press from a chat that is not in chat_id ({chat}) ignored")
+        return answer("Deze chat mag niet reageren")
+    action, _, woning_id = (q.get("data") or "").partition(":")
+    if action != "react":
+        return answer()
+    with db() as con:
+        row = con.execute("SELECT address, source, status, reacted_at FROM listings WHERE woning_id=?",
+                          (woning_id,)).fetchone()
+    if not row or row["source"] not in TELEGRAM_REACT:
+        return answer("Onbekende woning")
+    if row["reacted_at"]:
+        answer("Al gereageerd")
+        return keyboard(telegram_button("✅ Al gereageerd", "done"))
+    with telegram_busy_lock:
+        if woning_id in telegram_busy:
+            return answer("Bezig met reageren…")
+        telegram_busy.add(woning_id)
+    try:
+        answer("Bezig met reageren…")
+        keyboard(telegram_button("⏳ Bezig met reageren…", "done"))
+        try:
+            result = vdl_react(woning_id) if row["source"] == "vdl" else mvgm_react(woning_id)
+            set_reacted(woning_id, True)
+        except Exception as e:  # noqa: BLE001
+            print(f"  telegram react {woning_id} failed: {e!r}")
+            keyboard(telegram_button(TELEGRAM_REACT[row["source"]], f"react:{woning_id}"))
+            return call("sendMessage", chat_id=chat, text=f"❌ Niet gereageerd op {row['address']}: {e}",
+                        reply_parameters={"message_id": message_id, "allow_sending_without_reply": True})
+        print(f"  telegram react {woning_id} ({who}): {result}")
+        keyboard(telegram_button(f"✅ Gereageerd ({who})", "done"))
+        call("sendMessage", chat_id=chat, text=f"✅ {row['address']}: {result}",
+             reply_parameters={"message_id": message_id, "allow_sending_without_reply": True})
+        export_csv()
+    finally:
+        with telegram_busy_lock:
+            telegram_busy.discard(woning_id)
+
+
+def telegram_watch():
+    """Run forever (in a thread): wait for button presses (and print the ids of chats we do not know)."""
+    conf = load_secret("telegram", "token")
+    if not conf:
+        return
+    offset, wait = None, 0
+    print("  telegram: waiting for button presses")
+    while True:
+        try:
+            updates = telegram_call(conf, "getUpdates", {"timeout": 50, "allowed_updates": ["message", "callback_query"],
+                                                         **({"offset": offset} if offset else {})}, timeout=70)
+            wait = 0
+        except (RuntimeError, OSError, ValueError) as e:
+            wait = min(max(wait * 2, 10), 600)
+            print(f"  telegram: {e!r}; polling again in {wait}s")
+            time.sleep(wait)
+            continue
+        for u in updates:
+            offset = u["update_id"] + 1
+            if "callback_query" in u:
+                threading.Thread(target=telegram_callback, args=(conf, u["callback_query"]), daemon=True).start()
+            elif "message" in u:
+                chat = u["message"]["chat"]
+                if str(chat["id"]) not in map(str, telegram_chat_ids(conf)):
+                    print(f"  telegram: message from chat_id {chat['id']} ({chat.get('title') or chat.get('first_name')})")
 
 
 def telegram_chats():
@@ -1578,7 +1801,12 @@ def telegram_chats():
     if not conf:
         raise SystemExit(f'Fill in the "telegram" token (from @BotFather) in the secrets first ({secrets_path()})')
     seen = {}
-    for u in telegram_call(conf, "getUpdates"):
+    try:
+        updates = telegram_call(conf, "getUpdates")
+    except RuntimeError as e:
+        raise SystemExit(f"{e}\nThe server is already polling the bot: send the bot a message and look for "
+                         "'message from chat_id' in: journalctl -u vbt-map.service") from None
+    for u in updates:
         msg = u.get("message") or u.get("channel_post") or u.get("my_chat_member") or {}
         chat = msg.get("chat")
         if chat:
@@ -1631,7 +1859,8 @@ def notify_new(listings):
         with telegram_lock:
             for l in listings:
                 try:
-                    send_telegram(notify_message(l, telegram_conf.get("map_url")), telegram_conf)
+                    send_telegram(notify_message(l, telegram_conf.get("map_url")), telegram_conf,
+                                  telegram_react_markup(l["woning_id"], l["source"], l["status"]))
                     print(f"  telegram: sent {l['woning_id']}")
                 except Exception as e:  # noqa: BLE001
                     print(f"  telegram: sending {l['woning_id']} failed: {e}")
@@ -1930,6 +2159,22 @@ class Handler(SimpleHTTPRequestHandler):
             except Exception as e:  # noqa: BLE001
                 print(f"  vdl react failed: {e!r}")
                 return self.send_json({"ok": False, "error": repr(e)}, 500)
+        if path == "/api/mvgm-react":
+            # Body: {"woningId": "ikw-64286"} (or "ves-..."): request a viewing, then mark it reacted
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                woning_id = str(json.loads(self.rfile.read(n) or b"{}")["woningId"])
+                msg = mvgm_react(woning_id)
+                set_reacted(woning_id, True)
+                export_csv()
+                print(f"  mvgm react {woning_id}: {msg}")
+                return self.send_json({"ok": True, "message": msg})
+            except MvgmError as e:
+                print(f"  mvgm react failed: {e}")
+                return self.send_json({"ok": False, "error": str(e)}, 502)
+            except Exception as e:  # noqa: BLE001
+                print(f"  mvgm react failed: {e!r}")
+                return self.send_json({"ok": False, "error": repr(e)}, 500)
         # Body: {"woningId": "34908223", "reacted": true|false}
         if path != "/api/reacted":
             return self.send_error(404)
@@ -1959,7 +2204,9 @@ def main():
                     help="send a test message to every configured channel and exit")
     ap.add_argument("--vbt-accept", action="store_true",
                     help="log in to vb&t and show which accept buttons would be clicked; add --really to click them")
-    ap.add_argument("--really", action="store_true", help="with --vbt-accept: actually click")
+    ap.add_argument("--mvgm-react", metavar="WONING_ID",
+                    help="log in to ikwilhuren.nu / Vesteda and show what a viewing request would send; add --really to send it")
+    ap.add_argument("--really", action="store_true", help="with --vbt-accept / --mvgm-react: actually click / send")
     ap.add_argument("--mail-dump", metavar="SEARCH",
                     help="print the newest email matching an IMAP search, e.g. 'FROM \"x@y.nl\"', and exit")
     args = ap.parse_args()
@@ -1972,7 +2219,12 @@ def main():
             return mail_dump(args.mail_dump)
         if args.vbt_accept:
             return print(vbt_accept(dry_run=not args.really))
-    except (RuntimeError, OSError, subprocess.CalledProcessError, VbtError) as e:
+        if args.mvgm_react:
+            print(mvgm_react(args.mvgm_react, dry_run=not args.really))
+            if args.really:
+                set_reacted(args.mvgm_react, True)
+            return
+    except (RuntimeError, OSError, subprocess.CalledProcessError, VbtError, MvgmError) as e:
         raise SystemExit(f"Failed: {getattr(e, 'stderr', None) or e}") from None
     init_db()
     try:
@@ -1982,6 +2234,7 @@ def main():
     if args.no_serve:
         return
     threading.Thread(target=mail_watch, daemon=True).start()
+    threading.Thread(target=telegram_watch, daemon=True).start()
     srv = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"Map running at http://{args.host}:{args.port}  (Ctrl+C to stop)", flush=True)
     try:

@@ -307,10 +307,10 @@ const SOURCE = {
          react: 'One click: the Pi reacts with your IDD account, also from the phone and with Ctrl + drag.' },
   nmg: { name: 'NMG Wonen', cls: 'src-nmg', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
          react: 'Opens the react form on mijnklantdossier.nl; needs a login there. Mark it reacted yourself.' },
-  ikw: { name: 'ikwilhuren.nu', cls: 'src-ikw', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
-         react: 'Opens the listing; reacting needs an ikwilhuren.nu login. Mark it reacted yourself.' },
-  ves: { name: 'Vesteda', cls: 'src-ves', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
-         react: 'Opens the listing; "Direct inschrijven" needs a mijn.vesteda.com login. Mark it reacted yourself.' },
+  ikw: { name: 'ikwilhuren.nu', cls: 'src-ikw', caps: { instant: true, synced: true, position: false, reactions: false, login: false, docs: false },
+         react: 'One click: the Pi requests a viewing with your account and your remarks. Ctrl + drag still opens the listings in tabs.' },
+  ves: { name: 'Vesteda', cls: 'src-ves', caps: { instant: true, synced: true, position: false, reactions: false, login: false, docs: false },
+         react: 'One click: the Pi requests a viewing with your account and your remarks. Ctrl + drag still opens the listings in tabs.' },
   bpd: { name: 'BPD Woningfonds', cls: 'src-bpd', caps: { instant: false, synced: false, position: false, reactions: true, login: true, docs: false },
          react: 'Opens the listing; requesting a viewing needs a hurenbij.bpdwoningfonds.nl login. Mark it reacted yourself.' },
   bou: { name: 'Bouwinvest', cls: 'src-bou', caps: { instant: false, synced: false, position: false, reactions: true, login: true, docs: false },
@@ -390,6 +390,8 @@ function actions(l) {
   // Van der Linden: the raspi reacts with your IDD account (one click, works on the phone too)
   const btn = l.reactedAt ? '' : l.source === 'vdl'
     ? `<button class="btn btn-sm btn-primary" data-vdl="${esc(l.woningId)}">⚡ Reageer (IDD)</button>`
+    : ['ikw', 'ves'].includes(l.source) && l.status !== 'rentinuse'   // the raspi requests a viewing with your account
+    ? `<button class="btn btn-sm btn-primary" data-mvgm="${esc(l.woningId)}">⚡ Bezichtiging aanvragen</button>`
     : `<a class="btn btn-sm btn-primary" href="${esc(react)}" target="_blank" rel="noopener">Reageer →</a>`;
   return `<div class="actions">${btn}
     <a class="btn btn-sm" href="${esc(l.link)}" target="_blank" rel="noopener">Bekijk</a>
@@ -407,9 +409,9 @@ async function setReacted(id, reacted) {
   await load();
 }
 // Returns null on success, or an error message
-async function vdlReact(id) {
+async function vdlReact(id, api = 'api/vdl-react') {
   try {
-    const r = await fetch('api/vdl-react', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    const r = await fetch(api, { method: 'POST', headers: { 'Content-Type': 'application/json' },
                                              body: JSON.stringify({ woningId: id }) });
     const j = await r.json();
     return j.ok ? null : j.error;
@@ -424,6 +426,17 @@ document.addEventListener('click', async e => {
     const err = await vdlReact(v.dataset.vdl);
     showToast(err ? `Van der Linden: <b>not</b> reacted to ${esc(l?.address)}:<br>${esc(err)}`
                   : `✓ Reacted to ${esc(l?.address)} (added to your IDD account)`, err ? 15000 : 5000);
+    await load();
+    return;
+  }
+  const k = e.target.closest('button[data-mvgm]');
+  if (k) {
+    e.stopPropagation();
+    const id = k.dataset.mvgm, l = data.find(x => x.woningId === id);
+    document.querySelectorAll(`button[data-mvgm="${id}"]`).forEach(b => { b.disabled = true; b.textContent = 'Aanvragen…'; });
+    const err = await vdlReact(id, 'api/mvgm-react');
+    showToast(err ? `${srcName(l?.source)}: ${esc(l?.address)}:<br>${esc(err)}`
+                  : `✓ Viewing requested for ${esc(l?.address)}`, err ? 15000 : 5000);
     await load();
     return;
   }
@@ -534,7 +547,7 @@ function renderProviders() {
       ${cell(p.caps.synced, 'automatic', 'mark by hand')}
       ${cell(p.caps.position)}
       ${cell(p.caps.reactions)}
-      ${p.caps.login ? '<td class="c">yes</td>' : `<td class="c no">no${s === 'vbt' ? '<small>captcha</small>' : s === 'vdl' ? '<small>Pi logs in</small>' : ''}</td>`}
+      ${p.caps.login ? '<td class="c">yes</td>' : `<td class="c no">no${s === 'vbt' ? '<small>captcha</small>' : ['vdl', 'ikw', 'ves'].includes(s) ? '<small>Pi logs in</small>' : ''}</td>`}
       ${cell(p.caps.docs)}
       <td class="c" title="${esc(info.lastScrape || '')}">${info.lastScrape ? ago(info.lastScrape) : '<span class="no">never</span>'}</td>
     </tr>`;
