@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Amscanner · Statistics</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f4f5f7; --surface: #fff; --surface-hover: #f1f3f5; --border: #e3e6ea; --border-strong: #ced4da;
+    --text: #1d2125; --text-muted: #5f676e; --grid: #eceef1; --focus: #4c6ef5;
+    --s1: #257de0; --s2: #f47230; --s3: #00b894;            /* validated all-pairs: at most three series */
+    --ramp: #cce3fd,#9dc8f7,#6aabf1,#338ced,#2370cd,#1757ac,#0e3d7e;
+    --font: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111315; --surface: #1a1d20; --surface-hover: #25292d; --border: #2c3135; --border-strong: #3a4045;
+      --text: #e9ecef; --text-muted: #9aa3aa; --grid: #282c30;
+      --s1: #338ced; --s2: #e76624; --s3: #00a888;
+      --ramp: #0e3d7e,#1757ac,#2370cd,#338ced,#6aabf1,#9dc8f7,#cce3fd;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 var(--font); color: var(--text); background: var(--bg); -webkit-font-smoothing: antialiased; }
+  main { max-width: 1240px; margin: 0 auto; padding: 20px 16px 48px; }
+  header { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+  h1 { font-size: 20px; margin: 0; } h2 { font-size: 15px; margin: 0; }
+  h3 { font-size: 13px; margin: 28px 0 10px; color: var(--text-muted); font-weight: 600; }
+  a { color: inherit; }
+  .muted, .sub { color: var(--text-muted); } .sub { font-size: 12.5px; margin: 2px 0 10px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .filters label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--text-muted); }
+  select, button { font: inherit; font-size: 12.5px; color: var(--text); background: var(--surface); height: 32px; padding: 0 10px;
+                   border: 1px solid var(--border-strong); border-radius: 6px; cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .tile, .card { background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; min-width: 0; }
+  .tile .v { font-size: 26px; font-weight: 650; line-height: 1.2; } .tile .l { font-size: 12.5px; } .tile .n { font-size: 11.5px; color: var(--text-muted); }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; } .wide { grid-column: 1 / -1; }
+  @media (max-width: 800px) { .grid { grid-template-columns: minmax(0, 1fr); } }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+  .legend i.sq { border-radius: 3px; } .legend i.hollow { background: transparent !important; border: 2px solid var(--text-muted); }
+  svg { display: block; width: 100%; overflow: visible; touch-action: pan-y; } svg text { fill: var(--text-muted); font-size: 11px; font-family: var(--font); }
+  .grid-line { stroke: var(--grid); } .axis { stroke: var(--border-strong); }
+  .mark:hover, .mark:focus { filter: brightness(1.12); outline: none; stroke: var(--text); stroke-width: 1.5; }
+  details { margin-top: 8px; font-size: 12px; } summary { cursor: pointer; color: var(--text-muted); }
+  .scroll { overflow: auto; } details .scroll { max-height: 340px; }
+  table { border-collapse: collapse; width: 100%; font-size: 12.5px; } th, td { text-align: left; padding: 5px 10px 5px 0; border-bottom: 1px solid var(--border); white-space: nowrap; }
+  th { color: var(--text-muted); font-weight: 600; } td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  td.addr { white-space: normal; min-width: 150px; }
+  .empty { color: var(--text-muted); padding: 24px 0; }
+  #tip { position: fixed; z-index: 9; pointer-events: none; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px;
+         padding: 8px 10px; font-size: 12px; box-shadow: 0 4px 14px rgba(0,0,0,.16); max-width: 260px; display: none; }
+  #tip b { display: block; font-size: 13px; } #tip span { display: block; color: var(--text-muted); }
+</style>
+</head>
+<body>
+<main>
+  <header><h1>Amscanner statistics</h1><a href="map.html">← Map</a><span class="muted" id="scope"></span></header>
+  <div class="filters" id="filters">
+    <label>Found <select id="fPeriod"><option value="0">all time</option><option value="7">last 7 days</option><option value="14">last 14 days</option><option value="30">last 30 days</option></select></label>
+    <label>Homes <select id="fState"><option value="">listed + archived</option><option value="1">still listed</option><option value="0">archived</option></select></label>
+    <label>Type <select id="fGroup"><option value="">everything</option><option value="free">commercial landlords</option><option value="mid">mijndak middenhuur</option><option value="soc">mijndak sociale huur</option></select></label>
+    <label>Area <select id="fArea"><option value="">all of Amsterdam</option><option value="box">inside the box</option><option value="bike">10 min by bike from a station</option></select></label>
+    <label>Reactions axis <select id="fScale"><option value="log">logarithmic</option><option value="lin">linear</option></select></label>
+  </div>
+  <div id="out" aria-live="polite">Loading…</div>
+</main>
+<div id="tip" role="status"></div>
+<script>
+'use strict';
+const $ = id => document.getElementById(id), NS = 'http://www.w3.org/2000/svg';
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+function h(tag, attrs = {}, ...kids) {           // text always goes in as a text node: addresses are scraped data
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === 'class' ? e.className = v : e.setAttribute(k, v);
+  e.append(...kids.filter(k => k != null).map(k => k instanceof Node ? k : String(k)));
+  return e;
+}
+function s(tag, attrs = {}, text) {
+  const e = document.createElementNS(NS, tag);
+  for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+  if (text != null) e.textContent = text;
+  return e;
+}
+const num = n => n == null ? '–' : Math.round(n).toLocaleString('nl-NL');
+const eur = n => n == null ? '–' : '€' + num(n);
+const dec = n => n == null ? '–' : n.toLocaleString('nl-NL', { maximumFractionDigits: 1 });
+const quant = (a, q) => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y), p = (b.length - 1) * q, i = Math.floor(p); return b[i] + ((b[i + 1] ?? b[i]) - b[i]) * (p - i); };
+const median = a => quant(a, .5);
+const when = t => new Date(t.replace(' ', 'T'));
+const DAY = 864e5, online = l => (when(l.lastSeen) - when(l.firstSeen)) / DAY;
+const size = l => l.surface > 0 && l.surface <= 400 ? l.surface : null;      // above that it is a typo on the website
+const ppm = l => l.price && size(l) ? l.price / size(l) : null;
+const safe = u => /^https?:\/\//.test(u || '') ? u : null;
+const GROUPS = { free: ['Commercial landlords', '--s1'], mid: ['mijndak middenhuur', '--s2'], soc: ['mijndak sociale huur', '--s3'] };
+const group = l => l.source !== 'md' ? 'free' : l.segment === 'Sociale huur' ? 'soc' : l.segment === 'Middenhuur' ? 'mid' : 'free';
+const isOpen = l => l.active && !/^rent/.test(l.status || '');
+let D = null, all = [], L = [];
+
+// ---------------------------------------------------------------- tooltip
+function tip(ev, title, lines) {
+  const t = $('tip'); t.replaceChildren(h('b', {}, title), ...lines.filter(Boolean).map(x => h('span', {}, x)));
+  t.style.display = 'block';
+  const r = ev.target?.getBoundingClientRect?.(), x = ev.clientX || (r ? r.left + r.width / 2 : 0), y = ev.clientY || (r ? r.top : 0);
+  t.style.left = Math.max(6, Math.min(x + 14, innerWidth - t.offsetWidth - 8)) + 'px';
+  t.style.top = Math.max(6, Math.min(y + 14, innerHeight - t.offsetHeight - 8)) + 'px';
+}
+const untip = () => $('tip').style.display = 'none';
+function hover(e, title, lines) {
+  e.setAttribute('tabindex', '0'); e.setAttribute('role', 'img'); e.setAttribute('aria-label', [title, ...lines].join(', ')); e.classList.add('mark');
+  e.addEventListener('pointermove', ev => tip(ev, title, lines)); e.addEventListener('focus', ev => tip(ev, title, lines));
+  e.addEventListener('pointerleave', untip); e.addEventListener('blur', untip);
+}
+
+// ---------------------------------------------------------------- chart parts
+function table(cols, rows) {                      // cols: [name, isNumber]
+  return h('div', { class: 'scroll' }, h('table', {},
+    h('thead', {}, h('tr', {}, ...cols.map(([n, r]) => h('th', { class: r ? 'num' : '' }, n)))),
+    h('tbody', {}, ...rows.map(r => h('tr', {}, ...r.map((c, i) => h('td', { class: cols[i][1] ? 'num' : i === 0 ? 'addr' : '' }, c)))))));
+}
+function card(grid, title, sub, draw, opt = {}) { // draw(el, width) -> [cols, rows] for the table view
+  const c = h('section', { class: 'card' + (opt.wide ? ' wide' : '') }, h('h2', {}, title), h('p', { class: 'sub' }, sub));
+  grid.append(c);
+  if (opt.empty) return c.append(h('div', { class: 'empty' }, 'Not enough homes in this selection.'));
+  if (opt.legend) c.append(h('div', { class: 'legend' }, ...opt.legend.map(([n, v, k]) => { const i = h('i', { class: k || '' }); if (v) i.style.background = `var(${v})`; return h('span', {}, i, n); })));
+  const box = h('div'); c.append(box);
+  const t = draw(box, box.clientWidth || 500);
+  if (t) c.append(h('details', {}, h('summary', {}, 'Show as table'), table(...t)));
+}
+function nice(max, n = 5) { if (!(max > 0)) return [0, 1]; const raw = max / n, p = 10 ** Math.floor(Math.log10(raw)), st = [1, 2, 2.5, 5, 10].map(m => m * p).find(x => x >= raw), o = []; for (let v = 0; v < max + st; v += st) o.push(+v.toFixed(6)); return o; }
+function frame(box, W, H, m, yTicks, y, yFmt, yLabel) {
+  const g = s('svg', { viewBox: `0 0 ${W} ${H}`, height: H });
+  for (const t of yTicks) {
+    g.append(s('line', { x1: m.l, x2: W - m.r, y1: y(t), y2: y(t), class: t === 0 ? 'axis' : 'grid-line' }));
+    g.append(s('text', { x: m.l - 6, y: y(t) + 4, 'text-anchor': 'end' }, yFmt(t)));
+  }
+  if (yLabel) g.append(s('text', { x: 0, y: 10 }, yLabel));
+  box.append(g); return g;
+}
+function scatter(box, W, pts, o) {
+  const H = o.h || 320, m = { l: 46, r: 12, t: 24, b: 36 }, xs = pts.map(p => p.x), ymax = Math.max(1, ...pts.map(p => p.y));
+  const x0 = o.x0 ?? Math.floor(Math.min(...xs) / o.xs) * o.xs, x1 = Math.max(x0 + o.xs, Math.ceil(Math.max(...xs) / o.xs) * o.xs);
+  const X = v => m.l + (v - x0) / (x1 - x0) * (W - m.l - m.r), lg = v => Math.log10(1 + v);
+  const yt = o.log ? [0, 1, 10, 100, 1000, 10000, 100000].filter((t, i, a) => t <= ymax || a[i - 1] < ymax) : nice(ymax), top = yt.at(-1);
+  const Y = v => H - m.b - (o.log ? lg(v) / lg(top) : v / top) * (H - m.t - m.b);
+  const g = frame(box, W, H, m, yt, Y, o.yf || num, o.yl);
+  const n = Math.max(2, Math.floor((W - m.l) / 80)), step = Math.ceil((x1 - x0) / o.xs / n) * o.xs;
+  for (let t = x0; t <= x1; t += step) g.append(s('text', { x: X(t), y: H - m.b + 16, 'text-anchor': 'middle' }, o.xf(t)));
+  g.append(s('text', { x: (m.l + W - m.r) / 2, y: H - 2, 'text-anchor': 'middle' }, o.xl));
+  const P = pts.map(p => ({ ...p, px: X(p.x), py: Y(p.y) }));
+  for (const p of P) g.append(s('circle', { cx: p.px, cy: p.py, r: 4.5, fill: p.hollow ? 'var(--surface)' : `var(${p.c})`, stroke: p.hollow ? `var(${p.c})` : 'var(--surface)', 'stroke-width': 2 }));
+  if (o.line?.length > 1) g.append(s('polyline', { points: o.line.map(([a, b]) => `${X(a)},${Y(b)}`).join(' '), fill: 'none', stroke: 'var(--text)', 'stroke-width': 2, 'stroke-linejoin': 'round' }));
+  const ring = s('circle', { r: 8, fill: 'none', stroke: 'var(--text)', 'stroke-width': 2, visibility: 'hidden' }); g.append(ring);
+  let cur = -1; P.sort((a, b) => a.px - b.px);
+  const show = (i, ev) => { cur = i; const p = P[i]; ring.setAttribute('cx', p.px); ring.setAttribute('cy', p.py); ring.setAttribute('visibility', 'visible'); tip(ev, p.title, p.lines); };
+  const hide = () => { cur = -1; ring.setAttribute('visibility', 'hidden'); untip(); g.style.cursor = ''; };
+  g.addEventListener('pointermove', ev => {
+    const r = g.getBoundingClientRect(), mx = (ev.clientX - r.left) * W / r.width, my = (ev.clientY - r.top) * H / r.height;
+    let b = -1, bd = 24 ** 2; P.forEach((p, i) => { const d = (p.px - mx) ** 2 + (p.py - my) ** 2; if (d < bd) { bd = d; b = i; } });
+    b < 0 ? hide() : (show(b, ev), g.style.cursor = P[b].link ? 'pointer' : '');
+  });
+  g.addEventListener('pointerleave', hide); g.addEventListener('blur', hide);
+  g.addEventListener('click', () => cur >= 0 && P[cur].link && window.open(P[cur].link, '_blank', 'noopener'));
+  g.setAttribute('tabindex', '0'); g.setAttribute('role', 'img'); g.setAttribute('aria-label', `${o.yl} against ${o.xl}, ${P.length} homes; use the arrow keys`);
+  g.addEventListener('keydown', ev => { const d = { ArrowRight: 1, ArrowLeft: -1 }[ev.key]; if (d && P.length) { ev.preventDefault(); const i = (cur + d + P.length) % P.length, r = g.getBoundingClientRect(); show(i, { clientX: r.left + P[i].px * r.width / W, clientY: r.top + P[i].py * r.height / H }); } });
+}
+function bars(box, W, cats, series, o = {}) {     // series: [{name, c, v: []}] stacked
+  const H = o.h || 320, m = { l: 40, r: 8, t: 24, b: o.xl ? 38 : 24 }, tot = cats.map((_, i) => series.reduce((a, q) => a + (q.v[i] || 0), 0));
+  const yt = nice(Math.max(...tot), 4).filter(t => !o.int || Number.isInteger(t)), Y = v => H - m.b - v / yt.at(-1) * (H - m.t - m.b), bw = (W - m.l - m.r) / cats.length, w = Math.min(24, Math.max(2, bw - 3));
+  const g = frame(box, W, H, m, yt, Y, o.f || num, o.yl), every = Math.ceil(cats.length * (o.lw || 52) / (W - m.l));
+  cats.forEach((c, i) => {
+    const x = m.l + bw * i + (bw - w) / 2; let base = 0;
+    series.forEach((q, k) => {
+      const v = q.v[i]; if (!v) return;
+      const last = !series.slice(k + 1).some(z => z.v[i]), y1 = Y(base) - (base ? 2 : 0), y0 = Math.min(Y(base + v), y1 - 1), r = last ? Math.min(4, w / 2, y1 - y0) : 0; base += v;
+      const e = s('path', { d: `M${x},${y1}V${y0 + r}Q${x},${y0} ${x + r},${y0}H${x + w - r}Q${x + w},${y0} ${x + w},${y0 + r}V${y1}Z`, fill: `var(${q.c})` });
+      hover(e, `${(o.f || num)(v)}${q.unit || ''}`, [c, q.name, ...(o.more ? o.more(i) : [])]); g.append(e);
+    });
+    if (i % every === 0) g.append(s('text', { x: x + w / 2, y: H - m.b + 16, 'text-anchor': 'middle' }, c));
+  });
+  if (o.xl) g.append(s('text', { x: (m.l + W - m.r) / 2, y: H - 4, 'text-anchor': 'middle' }, o.xl));
+}
+function heat(box, W, rows, cols, v) {
+  const m = { l: 36, t: 4, b: 20 }, cw = (W - m.l) / cols.length, ch = 26, H = m.t + ch * rows.length + m.b, max = Math.max(1, ...v.flat()), ramp = css('--ramp').split(',');
+  const g = s('svg', { viewBox: `0 0 ${W} ${H}`, height: H });
+  rows.forEach((r, i) => {
+    g.append(s('text', { x: m.l - 6, y: m.t + ch * i + 17, 'text-anchor': 'end' }, r));
+    cols.forEach((c, j) => {
+      const n = v[i][j], e = s('rect', { x: m.l + cw * j + 1, y: m.t + ch * i + 1, width: cw - 2, height: ch - 2, rx: 3, fill: n ? ramp[Math.min(ramp.length - 1, Math.ceil(n / max * ramp.length) - 1)] : 'var(--grid)' });
+      hover(e, `${n} new ${n === 1 ? 'home' : 'homes'}`, [`${r} ${c}:00–${c}:59`]); g.append(e);
+    });
+  });
+  const ev = Math.ceil(cols.length * 30 / (W - m.l));
+  cols.forEach((c, j) => j % ev === 0 && g.append(s('text', { x: m.l + cw * (j + .5), y: H - 4, 'text-anchor': 'middle' }, c)));
+  box.append(g);
+}
+function stepLine(box, W, pts, o) {               // pts: [[day, share]]
+  const H = 260, m = { l: 46, r: 12, t: 24, b: 36 }, x1 = Math.max(7, Math.ceil(pts.at(-1)[0])), X = v => m.l + v / x1 * (W - m.l - m.r), Y = v => H - m.b - v * (H - m.t - m.b);
+  const g = frame(box, W, H, m, [0, .25, .5, .75, 1], Y, v => Math.round(v * 100) + '%', o.yl);
+  const st = Math.ceil(x1 / 8); for (let t = 0; t <= x1; t += st) g.append(s('text', { x: X(t), y: H - m.b + 16, 'text-anchor': 'middle' }, t));
+  g.append(s('text', { x: (m.l + W - m.r) / 2, y: H - 2, 'text-anchor': 'middle' }, o.xl));
+  let d = `M${X(0)},${Y(1)}`; for (const [x, y] of pts) d += `H${X(x)}V${Y(y)}`;
+  g.append(s('path', { d, fill: 'none', stroke: 'var(--s1)', 'stroke-width': 2 }));
+  const hair = s('line', { y1: m.t, y2: H - m.b, class: 'axis', visibility: 'hidden' }); g.append(hair);
+  const at = t => { let y = 1; for (const p of pts) if (p[0] <= t) y = p[1]; return y; };
+  let k = 0; const show = (t, ev) => { hair.setAttribute('x1', X(t)); hair.setAttribute('x2', X(t)); hair.setAttribute('visibility', 'visible'); tip(ev, Math.round(at(t) * 100) + '% still listed', [`${dec(t)} days after we found it`]); };
+  const hide = () => { hair.setAttribute('visibility', 'hidden'); untip(); };
+  g.addEventListener('pointermove', ev => { const r = g.getBoundingClientRect(), t = ((ev.clientX - r.left) * W / r.width - m.l) / (W - m.l - m.r) * x1; t < 0 || t > x1 ? hide() : show(t, ev); });
+  g.addEventListener('pointerleave', hide); g.addEventListener('blur', hide); g.setAttribute('tabindex', '0');
+  g.addEventListener('keydown', ev => { const q = { ArrowRight: 1, ArrowLeft: -1 }[ev.key]; if (q) { ev.preventDefault(); k = Math.max(0, Math.min(x1, k + q)); const r = g.getBoundingClientRect(); show(k, { clientX: r.left + X(k) * r.width / W, clientY: r.top + 40 }); } });
+}
+
+// ---------------------------------------------------------------- the numbers
+function spearman(p) {
+  if (p.length < 10) return null;
+  const rank = a => { const o = a.map((v, i) => [v, i]).sort((x, y) => x[0] - y[0]), r = []; for (let i = 0; i < o.length;) { let j = i; while (j < o.length && o[j][0] === o[i][0]) j++; for (let k = i; k < j; k++) r[o[k][1]] = (i + j - 1) / 2; i = j; } return r; };
+  const a = rank(p.map(q => q.x)), b = rank(p.map(q => q.y)), mean = z => z.reduce((x, y) => x + y, 0) / z.length, ma = mean(a), mb = mean(b);
+  let n = 0, da = 0, db = 0; a.forEach((v, i) => { n += (v - ma) * (b[i] - mb); da += (v - ma) ** 2; db += (b[i] - mb) ** 2; });
+  return da && db ? n / Math.sqrt(da * db) : null;
+}
+const relation = r => r == null ? '' : ` Correlation ${r.toFixed(2).replace('-', '−')}: ${Math.abs(r) < .2 ? 'hardly any relation' : `${Math.abs(r) < .4 ? 'a weak' : Math.abs(r) < .7 ? 'a moderate' : 'a strong'} ${r < 0 ? 'negative' : 'positive'} relation`}.`;
+function survival(ls) {                           // Kaplan-Meier: homes still listed count as "at least this long"
+  const a = ls.map(l => [Math.max(0, online(l)), !l.active]).sort((x, y) => x[0] - y[0]); let n = a.length, y = 1; const out = [[0, 1]];
+  for (const [t, gone] of a) { if (gone) { y *= 1 - 1 / n; out.push([t, y]); } n--; }
+  if (a.length) out.push([a.at(-1)[0], y]);
+  return out;
+}
+function homeLink(l) { const u = safe(l.link); return u ? h('a', { href: u, target: '_blank', rel: 'noopener' }, l.address) : l.address; }
+const name = l => D.names[l.source] || l.source;
+
+function render() {
+  const now = when(D.now), period = +$('fPeriod').value, st = $('fState').value, gr = $('fGroup').value, area = $('fArea').value, log = $('fScale').value === 'log';
+  const scope = all.filter(l => (!period || now - when(l.firstSeen) <= period * DAY) && (!gr || group(l) === gr)
+                                && (area !== 'box' || l.inBox) && (area !== 'bike' || l.station));
+  L = scope.filter(l => st === '' || l.active === +st);
+  $('scope').textContent = `${num(L.length)} of ${num(all.length)} homes tracked since ${when(D.since).toLocaleDateString('nl-NL', { day: 'numeric', month: 'long', year: 'numeric' })}`;
+  const out = $('out'); untip(); out.replaceChildren();
+  const R = L.filter(l => l.reactions != null), fresh = scope.filter(l => l.fresh), gone = L.filter(l => !l.active), mine = L.filter(l => l.reactedAt);
+  const free = R.filter(l => group(l) === 'free'), pos = L.filter(l => l.position > 0 && l.reactions > 0 && l.position <= l.reactions);
+  const km = survival(fresh), half = km.find(p => p[1] <= .5), days = Math.max(1, (now - Math.max(when(D.since), period ? now - period * DAY : 0)) / DAY);
+  const delay = mine.filter(l => l.fresh).map(l => (when(l.reactedAt) - when(l.firstSeen)) / 36e5).filter(x => x >= 0);
+  const tile = (v, l, n) => h('div', { class: 'tile' }, h('div', { class: 'v' }, v), h('div', { class: 'l' }, l), h('div', { class: 'n' }, n));
+  out.append(h('div', { class: 'tiles' },
+    tile(num(L.length), 'homes tracked', `${num(L.filter(isOpen).length)} open now, ${num(L.filter(l => l.active && !isOpen(l)).length)} rented, ${num(gone.length)} archived`),
+    tile(num(median(R.map(l => l.reactions))), 'reactions on the typical home', `median of ${R.length} homes with a count`),
+    tile(free.length ? '1 in ' + num(median(free.map(l => l.reactions + 1))) : '–', 'chance at a commercial landlord', 'if everyone had the same chance'),
+    tile(dec(fresh.length / days * 7), 'new homes per week', 'that match our search'),
+    tile(half ? dec(half[0]) + ' days' : '–', 'until half of the homes are gone', half ? `${fresh.filter(l => !l.active).length} of ${fresh.length} new homes gone so far` : 'fewer than half are gone so far'),
+    tile(eur(median(L.map(l => l.price).filter(Boolean))), 'median rent', `${eur(median(L.map(ppm).filter(Boolean)))} per m²`),
+    tile(num(mine.length), 'homes we reacted to', delay.length ? `typically ${dec(median(delay))} hours after it appeared` : ''),
+    tile(pos.length ? num(median(pos.map(l => l.position / l.reactions * 100))) + '%' : '–', 'of the mijndak queue is before us', `median of ${pos.length} homes with a position`)));
+
+  const legend = Object.entries(GROUPS).filter(([k]) => R.some(l => group(l) === k)).map(([, v]) => v), dots = [...legend, ['archived (open dot)', null, 'hollow']];
+  const pt = (l, x, y) => ({ x, y, c: GROUPS[group(l)][1], hollow: !l.active, link: safe(l.link), title: l.address,
+    lines: [`${num(l.reactions)} reactions`, `${eur(l.price)}${l.surface ? ` · ${l.surface} m²` : ''}${l.rooms ? ` · ${l.rooms} rooms` : ''}`, `${name(l)}${l.active ? '' : ' · archived'}`] });
+  const bandOf = (l, w = 200) => Math.floor(l.price / w) * w, bandName = b => `€${num(b)}–${num(b + 199)}`;
+  let g = h('div', { class: 'grid' }); out.append(h('h3', {}, 'How crowded is it?'), g);
+
+  const p1 = R.filter(l => l.price).map(l => pt(l, l.price, l.reactions)), med = [...new Set(R.filter(l => l.price).map(l => bandOf(l)))].sort((a, b) => a - b).map(b => [b, R.filter(l => l.price && bandOf(l) === b).map(l => l.reactions)]);
+  card(g, 'Reactions against rent', `${p1.length} homes, each with its last known count.${relation(spearman(p1))}${gr ? '' : ` Commercial landlords only: ${(spearman(p1.filter(p => p.c === '--s1')) ?? 0).toFixed(2).replace('-', '−')}.`} Click a dot to open the home.`, (b, W) => {
+    scatter(b, W, p1, { log, h: 400, xs: 100, xf: eur, xl: 'Rent per month', yl: 'Reactions' });
+    return [[['Home'], ['Website'], ['Rent', 1], ['Reactions', 1], ['Listed']], R.filter(l => l.price).sort((x, y) => y.reactions - x.reactions).map(l => [homeLink(l), name(l), eur(l.price), num(l.reactions), l.active ? 'yes' : 'archived'])];
+  }, { wide: true, legend: dots, empty: p1.length < 2 });
+  card(g, 'Typical reactions per rent band', 'Median number of reactions. Social housing is concentrated in the cheapest bands: use the Type filter to compare like with like.', (b, W) => {
+    bars(b, W, med.map(([x]) => eur(x)), [{ name: 'median reactions', c: '--s1', v: med.map(([, v]) => median(v)) }], { yl: 'Reactions', xl: 'Rent from', more: i => [bandName(med[i][0]), `${med[i][1].length} homes`] });
+    return [[['Rent'], ['Homes', 1], ['Median', 1], ['Most', 1]], med.map(([x, v]) => [bandName(x), v.length, num(median(v)), num(Math.max(...v))])];
+  }, { empty: !med.length });
+  const p2 = R.filter(ppm).map(l => pt(l, ppm(l), l.reactions));
+  card(g, 'Reactions against price per m²', `Are people chasing value or just a low rent?${relation(spearman(p2))}`, (b, W) => {
+    scatter(b, W, p2, { log, xs: 5, xf: eur, xl: 'Rent per m²', yl: 'Reactions' });
+    return [[['Home'], ['€/m²', 1], ['Reactions', 1]], R.filter(ppm).sort((x, y) => ppm(x) - ppm(y)).map(l => [homeLink(l), eur(ppm(l)), num(l.reactions)])];
+  }, { legend: dots, empty: p2.length < 2 });
+  const p3 = R.filter(l => l.fresh).map(l => pt(l, online(l), l.reactions));
+  card(g, 'How reactions pile up', `Days listed (until it went or now) against the last count, for homes we saw appear.`, (b, W) => {
+    scatter(b, W, p3, { log, x0: 0, xs: 1, xf: num, xl: 'Days listed', yl: 'Reactions' });
+    return [[['Home'], ['Days', 1], ['Reactions', 1]], R.filter(l => l.fresh).sort((x, y) => online(y) - online(x)).map(l => [homeLink(l), dec(online(l)), num(l.reactions)])];
+  }, { legend: dots, empty: p3.length < 2 });
+  card(g, 'Our place in the mijndak queue', 'Share of the queue that is before us (from), per home with a known position. The axis does not start at 0%. Further right is worse.', (b, W) => {
+    const pc = pos.map(l => l.position / l.reactions * 100), lo = Math.min(95, Math.floor(Math.min(...pc) / 5) * 5), st = (100 - lo) / 10;
+    const bins = Array.from({ length: 10 }, (_, i) => pc.filter(p => Math.min(9, Math.floor((p - lo) / st)) === i).length);
+    bars(b, W, bins.map((_, i) => `${dec(lo + i * st)}%`), [{ name: 'homes', c: '--s1', v: bins }], { yl: 'Homes', xl: 'Part of the queue before us', int: 1, lw: 34 });
+    return [[['Home'], ['Position', 1], ['Reactions', 1], ['Before us', 1]], [...pos].sort((x, y) => x.position / x.reactions - y.position / y.reactions).map(l => [homeLink(l), num(l.position), num(l.reactions), num(l.position / l.reactions * 100) + '%'])];
+  }, { empty: !pos.length });
+  const top = (ls, title, sub) => card(g, title, sub, b => { b.append(table([['Home'], ['Website'], ['Rent', 1], ['m²', 1], ['Reactions', 1]], ls.map(l => [homeLink(l), name(l), eur(l.price), l.surface ?? '–', num(l.reactions)]))); }, { empty: !ls.length });
+  top(R.filter(l => isOpen(l) && !l.reactedAt).sort((a, b) => a.reactions - b.reactions).slice(0, 10), 'Least contested right now', 'Open homes with a count that we have not reacted to yet. New homes start low.');
+  top([...R].sort((a, b) => b.reactions - a.reactions).slice(0, 10), 'Most wanted', 'The most reactions, archived homes included.');
+
+  g = h('div', { class: 'grid' }); out.append(h('h3', {}, 'How fast do you have to be?'), g);
+  card(g, 'How long homes stay listed', `${fresh.length} homes we saw appear; homes that are still listed count as "at least this long" (the Homes filter does not apply here). A home also counts as gone when its rent leaves our search.`, (b, W) => {
+    stepLine(b, W, km, { yl: 'Still listed', xl: 'Days after we found it' });
+    return [[['Days', 1], ['Still listed', 1]], km.map(([x, y]) => [dec(x), Math.round(y * 100) + '%'])];
+  }, { empty: fresh.length < 5 });
+  const perDay = {}; for (let t = new Date(Math.max(when(D.since), period ? now - period * DAY : 0)); t <= now; t = new Date(+t + DAY)) perDay[t.toLocaleDateString('sv')] = 0;
+  fresh.forEach(l => { const d = l.firstSeen.slice(0, 10); perDay[d] = (perDay[d] || 0) + 1; });
+  const dk = Object.keys(perDay).sort(), dl = dk.map(d => when(d + ' 00:00').toLocaleDateString('nl-NL', { day: 'numeric', month: 'short' }));
+  card(g, 'New homes per day', 'Homes already online when we started following a website, and bulk imports, are left out. The Homes filter does not apply.', (b, W) => {
+    bars(b, W, dl, [{ name: 'new homes', c: '--s1', v: dk.map(d => perDay[d]) }], { yl: 'Homes', int: 1 });
+    return [[['Day'], ['New homes', 1]], dk.map(d => [d, perDay[d]])];
+  }, { empty: !fresh.length });
+  const WD = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'], hrs = Array.from({ length: 16 }, (_, i) => i + 7), hm = WD.map((_, d) => hrs.map(x => fresh.filter(l => { const t = when(l.firstSeen); return (t.getDay() + 6) % 7 === d && t.getHours() === x; }).length));
+  card(g, 'When new homes appear', 'We look every 5 minutes between 7:00 and 22:00, so homes published at night show up at 7. Few homes yet: read it as a hint. Homes found in other hours are left out.', (b, W) => {
+    heat(b, W, WD, hrs, hm);
+    return [[['Day'], ...hrs.map(x => [x + 'h', 1])], WD.map((d, i) => [d, ...hm[i]])];
+  }, { wide: true, empty: !fresh.length });
+
+  g = h('div', { class: 'grid' }); out.append(h('h3', {}, 'What is on offer?'), g);
+  const bk = [...new Set(L.filter(l => l.price).map(l => bandOf(l)))].sort((a, b) => a - b);
+  card(g, 'Homes per rent band', 'What our search (€764–2.000, 3+ rooms) finds.', (b, W) => {
+    const v = a => bk.map(x => L.filter(l => l.price && bandOf(l) === x && l.active === a).length);
+    bars(b, W, bk.map(eur), [{ name: 'still listed', c: '--s1', v: v(1) }, { name: 'archived', c: '--s2', v: v(0) }], { yl: 'Homes', xl: 'Rent from', int: 1, more: i => [bandName(bk[i])] });
+    return [[['Rent'], ['Listed', 1], ['Archived', 1]], bk.map((x, i) => [bandName(x), v(1)[i], v(0)[i]])];
+  }, { legend: [['still listed', '--s1', 'sq'], ['archived', '--s2', 'sq']], empty: !bk.length });
+  const p4 = L.filter(ppm).map(l => ({ ...pt(l, size(l), l.price) }));
+  card(g, 'Rent against size', `${p4.length} homes. Low and to the right is the best value.${relation(spearman(p4))}`, (b, W) => {
+    scatter(b, W, p4, { xs: 10, xf: v => v + ' m²', xl: 'Surface', yl: 'Rent', yf: eur });
+    return [[['Home'], ['m²', 1], ['Rent', 1], ['€/m²', 1]], L.filter(ppm).sort((x, y) => ppm(x) - ppm(y)).map(l => [homeLink(l), l.surface, eur(l.price), eur(ppm(l))])];
+  }, { legend: [...Object.entries(GROUPS).filter(([k]) => L.some(l => group(l) === k)).map(([, v]) => v), dots.at(-1)], empty: p4.length < 2 });
+  const sum = (title, sub, keys, pick, opt) => card(g, title, sub, b => {
+    b.append(table([[''], ['Homes', 1], ['Archived', 1], ['Rent', 1], ['€/m²', 1], ['Reactions', 1], ['Ours', 1]], keys.map(k => { const q = L.filter(l => pick(l) === k); const c = q.filter(l => l.reactions != null);
+      return [D.names[k] || k, q.length, q.filter(l => !l.active).length, eur(median(q.map(l => l.price).filter(Boolean))), eur(median(q.map(ppm).filter(Boolean))), c.length ? num(median(c.map(l => l.reactions))) : '–', q.filter(l => l.reactedAt).length]; })));
+  }, { empty: !keys.length, ...opt });
+  const uniq = f => [...new Set(L.map(f))].map(k => [k, L.filter(l => f(l) === k).length]).sort((a, b) => b[1] - a[1]).map(x => x[0]);
+  sum('Per website', 'Medians of rent, price per m² and reactions. "–": the website does not show reactions. Ours: homes we reacted to.', uniq(l => l.source), l => l.source);
+  const near = l => l.station ? l.station.replace('Amsterdam ', '') : 'Further away';
+  sum('Within 10 minutes by bike', 'The same numbers per station area.', uniq(near), near);
+  const rm = l => l.rooms ? (l.rooms >= 5 ? '5 or more rooms' : `${l.rooms} rooms`) : 'Rooms unknown';
+  sum('Per number of rooms', 'Some websites list bedrooms; those count as one room more.', uniq(rm).sort(), rm);
+  const me = l => l.reactedAt ? 'We reacted' : 'We did not';
+  sum('Our choices', 'Are we picking the crowded ones?', uniq(me), me);
+}
+
+(async () => {
+  try {
+    D = await (await fetch('stats.json?t=' + Date.now())).json();
+    all = D.listings.filter(l => l.source !== 'nia');     // new-build projects are not single homes
+    // "fresh": we saw it appear. Not the first scrape of a website, nor a bulk import after widening the search
+    const batch = {}; all.forEach(l => { const k = l.source + l.firstSeen; batch[k] = (batch[k] || 0) + 1; });
+    all.forEach(l => l.fresh = !l.baseline && batch[l.source + l.firstSeen] < 9);
+    ['fPeriod', 'fState', 'fGroup', 'fArea', 'fScale'].forEach(id => $(id).addEventListener('change', render));
+    let w = innerWidth, t; addEventListener('resize', () => { if (innerWidth !== w) { w = innerWidth; clearTimeout(t); t = setTimeout(render, 150); } });
+    matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+    render();
+  } catch (err) { $('out').textContent = 'Failed to load stats.json: ' + err; }
+})();
+</script>
+</body>
+</html>

@@ -29,6 +29,15 @@ rental projects of nieuwbouw-in-amsterdam.nl, keeps every listing in `listings.d
 - "ⓘ Websites" lists every website with its listings count, last successful scrape and what it can do
   (instant react, reacted synced, queue position, login needed). The capabilities are in `SOURCE` in `map.html`.
 
+### Statistics (stats.html)
+
+- `/stats.html` (the 📊 button on the map) draws every listing ever seen, archived ones included, from `/stats.json`
+  (`stats_payload()`). Plain SVG, no libraries. New-build projects are left out: they are not single homes.
+- Reactions are the last count stored per home (only vb&t, mijndak, Verhuurtbeter.nl, Bouwinvest and BPD Woningfonds
+  show them); there is no history of the counts. mijndak counts are much higher, so the axis is logarithmic by default.
+- "How long homes stay listed" is a Kaplan-Meier curve over homes we saw appear (`baseline=0`, and not in a batch of 9+ from one scrape: a bulk import): homes still listed
+  count as "at least this long". Everything is limited to what our search keeps (rent, rooms, Amsterdam).
+
 ### Near a station (stations_10min.geojson)
 
 - One polygon per station, computed **once** (2026-11-26) with the public Valhalla isochrone API

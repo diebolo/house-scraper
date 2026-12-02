@@ -2092,6 +2092,20 @@ def listings_payload():
                                       if s["source"] == src), {})} for src in SCRAPERS}}
 
 
+def stats_payload():
+    """Every listing ever seen (also the archived ones), for the statistics page (stats.html)."""
+    bbox = get_bbox()
+    with db() as con:
+        rows = con.execute("SELECT * FROM listings").fetchall()
+        since = con.execute("SELECT MIN(first_seen) FROM listings").fetchone()[0]
+    return {"now": now(), "since": since or now(), "names": SOURCE_NAMES, "listings": [{
+        "address": r["address"], "price": r["price"], "rooms": r["rooms"], "surface": r["surface"],
+        "status": r["status"], "link": r["link"], "firstSeen": r["first_seen"], "lastSeen": r["last_seen"],
+        "active": r["active"], "baseline": r["baseline"], "reactedAt": r["reacted_at"], "source": r["source"],
+        "position": r["position"], "segment": r["segment"], "reactions": r["reactions"],
+        "inBox": in_bbox(r["lat"], r["lng"], bbox), "station": near_station(r["lat"], r["lng"])} for r in rows]}
+
+
 def set_reacted(woning_id, reacted):
     with db_lock, db() as con:
         if reacted:
@@ -2121,13 +2135,15 @@ class Handler(SimpleHTTPRequestHandler):
             self.path = "/map.html"
         elif path == "/listings.json":
             return self.send_json(listings_payload())
+        elif path == "/stats.json":
+            return self.send_json(stats_payload())
         elif path == "/refresh":
             try:
                 run_scrape()
                 return self.send_json({"ok": True})
             except Exception as e:  # noqa: BLE001
                 return self.send_json({"ok": False, "error": str(e)}, 500)
-        elif path not in ("/map.html", "/listings.csv", "/vbt-reageer.user.js", "/stations_10min.geojson"):
+        elif path not in ("/map.html", "/stats.html", "/listings.csv", "/vbt-reageer.user.js", "/stations_10min.geojson"):
             return self.send_error(404)
         return super().do_GET()
 
