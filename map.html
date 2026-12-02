@@ -19,6 +19,8 @@
     --src-bou: #20c997;      --src-bou-fg: #063b2b;   /* mint */
     --src-nia: #94d82d;      --src-nia-fg: #2b3d00;   /* lime */
     --src-hei: #f06595;      --src-hei-fg: #fff;      /* hot pink */
+    --src-liv: #0c8599;      --src-liv-fg: #fff;      /* dark cyan */
+    --src-vhb: #7a1f3d;      --src-vhb-fg: #fff;      /* burgundy */
     --src-md-social: #f2c230; --src-md-social-fg: #3d2e00;
     --src-md-free: #ffffff;  --src-md-free-fg: #343a40;
     --reacted: #adb5bd;      --reacted-fg: #fff;
@@ -112,6 +114,8 @@
   .src-bou { --bg-src: var(--src-bou); --fg-src: var(--src-bou-fg); --dot: var(--src-bou); }
   .src-nia { --bg-src: var(--src-nia); --fg-src: var(--src-nia-fg); --dot: var(--src-nia); }
   .src-hei { --bg-src: var(--src-hei); --fg-src: var(--src-hei-fg); --dot: var(--src-hei); }
+  .src-liv { --bg-src: var(--src-liv); --fg-src: var(--src-liv-fg); --dot: var(--src-liv); }
+  .src-vhb { --bg-src: var(--src-vhb); --fg-src: var(--src-vhb-fg); --dot: var(--src-vhb); }
   .src-md-social { --bg-src: var(--src-md-social); --fg-src: var(--src-md-social-fg); --dot: var(--src-md-social); }
   .src-md-free { --bg-src: var(--src-md-free); --fg-src: var(--src-md-free-fg); --dot: #868e96; }
   .src-other { --bg-src: #495057; --fg-src: #fff; --dot: #495057; }
@@ -313,6 +317,10 @@ const SOURCE = {
          react: 'Opens the listing on wonenbijbouwinvest.nl; reacting needs an account there. Mark it reacted yourself.' },
   hei: { name: 'Heimstaden', cls: 'src-hei', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
          react: 'Opens the listing; "Bezichtiging aanvragen" needs a Heimstaden account. Mark it reacted yourself.' },
+  liv: { name: 'LIV residential', cls: 'src-liv', caps: { instant: false, synced: false, position: false, reactions: false, login: false, docs: false },
+         react: 'Opens the listing; "Bezichtiging aanvragen" is a form without a login. Mark it reacted yourself.' },
+  vhb: { name: 'Verhuurtbeter.nl', cls: 'src-vhb', caps: { instant: false, synced: false, position: false, reactions: true, login: true, docs: false },
+         react: 'Opens the listing; "Deze woning wil ik huren" needs a wonen.verhuurtbeter.nl account. Mark it reacted yourself.' },
   nia: { name: 'Nieuwbouw Amsterdam', cls: 'src-nia', caps: { instant: false, synced: false, position: false, reactions: false, login: true, docs: false },
          react: 'New-build rental projects, not single homes. Opens the project page, which links to the project\'s own sign-up site. ' +
                 'Mark it reacted once you signed up. Dotted pin = sign-up not open yet.' },

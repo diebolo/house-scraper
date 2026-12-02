@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
 Scrape rental listings from vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen, ikwilhuren.nu,
-mijndak (Regio Amsterdam), Vesteda, BPD Woningfonds, Bouwinvest and Heimstaden, and new-build rental
-projects from nieuwbouw-in-amsterdam.nl, track them in a SQLite database, and show them on a map.
+mijndak (Regio Amsterdam), Vesteda, BPD Woningfonds, Bouwinvest, Heimstaden, LIV residential and Verhuurtbeter.nl, and new-build
+rental projects from nieuwbouw-in-amsterdam.nl, track them in a SQLite database, and show them on a map.
 
 Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API),
 "vdl" (vanderlinden.nl/woning-huren, one HTML page; ids stored as "vdl-<id>"),
@@ -12,7 +12,9 @@ Sources (column "source"): "vbt" (vbtverhuurmakelaars.nl, JSON API),
 "bpd" (hurenbij.bpdwoningfonds.nl, one HTML page + the listing page of each match; ids stored as "bpd-<object hash>"),
 "bou" (wonenbijbouwinvest.nl, the huuraanbod JSON API; ids stored as "bou-<id>"),
 "nia" (nieuwbouw-in-amsterdam.nl, new-build rental projects, not single homes; ids stored as "nia-<project id>"),
-"hei" (heimstaden.com/nl, one HTML page; ids stored as "hei-<object uuid>") and
+"hei" (heimstaden.com/nl, one HTML page; ids stored as "hei-<object uuid>"),
+"liv" (livresidential.nl, the search page's Meilisearch index; ids stored as "liv-<id>"),
+"vhb" (verhuurtbeter.nl/aanbod, one HTML page; ids stored as "vhb-<object id>") and
 "md" (amsterdam.mijndak.nl, the offer page's OutSystems data action; ids stored as "md-<PublicatieId>";
 with the "md" login in the secrets only the listings we may react to, the logged-in "passend aanbod").
 
@@ -23,7 +25,7 @@ Filters:
   listed, so 2+ bedrooms counts as 3+ rooms and rooms is stored as bedrooms + 1; mijndak: any type,
   price is the net rent, parking spaces and senior homes are skipped; Vesteda: any type, bedrooms like
   ikwilhuren.nu, project pages and 65+ homes are skipped; BPD Woningfonds: any type, rooms from "3-K" in
-  the type, else bedrooms + 1; Bouwinvest and Heimstaden: any type, Bouwinvest homes without a room count are
+  the type, else bedrooms + 1; Bouwinvest, Heimstaden, LIV residential and Verhuurtbeter.nl: any type, Bouwinvest homes without a room count are
   skipped; nieuwbouw-in-amsterdam.nl: projects, kept when their price range overlaps ours or is not known yet,
   rooms are not checked)
   + BBOX (lng/lat box, applied locally): listings outside it are stored and shown
@@ -31,7 +33,7 @@ Filters:
 
 Database (listings.db) keeps every listing ever seen:
   first_seen / last_seen  -> what is new, what disappeared
-  reactions / position    -> how many people reacted (vb&t; mijndak logged in) and our place in
+  reactions / position    -> how many people reacted (vb&t, Verhuurtbeter.nl; mijndak logged in) and our place in
                              the queue (mijndak logged in); the other sites do not show either
   reacted_at              -> set by the map ("Mark reacted") or automatically by
                              the vbt-reageer userscript after a successful submit
@@ -103,7 +105,13 @@ BOU_SEARCH = BOU_BASE + "/api/search"               # the huuraanbod page's JSON
 NIA_BASE = "https://www.nieuwbouw-in-amsterdam.nl"
 NIA_LIST = NIA_BASE + "/projecten/?fs=&hk%5B%5D=h"  # every new-build project with rental homes ("hk[]=h")
 HEI_LIST = "https://heimstaden.com/nl/huurwoningen/"  # every Dutch listing on one page
-SOURCES = ("vbt", "vdl", "nmg", "ikw", "md", "ves", "bpd", "bou", "nia", "hei")
+LIV_BASE = "https://livresidential.nl"
+LIV_LIST = LIV_BASE + "/huurwoningen"               # has the search index's host, name and public (browser) key
+LIV_OPTION = {"option", "contract", "delivery"}     # the site shows "Onder optie" for these
+VHB_BASE = "https://www.verhuurtbeter.nl"
+VHB_LIST = VHB_BASE + "/aanbod"                     # every listing on one page, with coordinates
+PDOK_SEARCH = "https://api.pdok.nl/bzk/locatieserver/search/v3_1/free"   # the government's address geocoder
+SOURCES = ("vbt", "vdl", "nmg", "ikw", "md", "ves", "bpd", "bou", "nia", "hei", "liv", "vhb")
 HERE = os.path.dirname(os.path.abspath(__file__))
 DB_PATH = os.path.join(HERE, "listings.db")
 OUT_CSV = os.path.join(HERE, "listings.csv")
@@ -790,6 +798,133 @@ def scrape_hei():
     return list(listings.values())
 
 
+_geocoded = {}   # (postcode, house number) -> (lat, lng), so every address is looked up once per server run
+
+
+def geocode(postcode, number):
+    """Coordinates of a Dutch address from PDOK (Kadaster), or (None, None). A failed lookup is tried again next time."""
+    key = ((postcode or "").replace(" ", "").upper(), str(number or "").strip())
+    if not re.fullmatch(r"\d{4}[A-Z]{2}", key[0]) or not key[1].isdigit():
+        return None, None
+    if key not in _geocoded:
+        query = urllib.parse.urlencode([("q", "*"), ("fq", "type:adres"), ("fq", f"postcode:{key[0]}"),
+                                        ("fq", f"huisnummer:{key[1]}"), ("rows", 1), ("fl", "centroide_ll")])
+        try:
+            docs = json.loads(get_text(f"{PDOK_SEARCH}?{query}"))["response"]["docs"]
+            lng, lat = re.match(r"POINT\(([\d.]+) ([\d.]+)\)", docs[0]["centroide_ll"]).groups()
+        except (OSError, ValueError, KeyError, IndexError, AttributeError) as e:
+            print(f"  geocoding {key[0]} {key[1]} failed: {e!r}")
+            return None, None
+        _geocoded[key] = float(lat), float(lng)
+    return _geocoded[key]
+
+
+def scrape_liv():
+    """LIV residential: the search page asks a Meilisearch index, with the public key in its HTML, for every Dutch
+    listing in one request. Many listings have no coordinates; those are looked up by address."""
+    page = get_text(LIV_LIST)
+    conf = [re.search(attr + r'="([^"]+)"', page) for attr in ("meilisearch-index", r"\bhost", "api-key")]
+    if not all(conf):
+        raise RuntimeError("liv residential: search settings not found, the page layout changed")
+    index, host, key = (m.group(1) for m in conf)
+    req = urllib.request.Request(f"{host}/indexes/{index}/search", data=json.dumps({"q": "", "limit": 1000}).encode(),
+                                 headers={"Content-Type": "application/json", "Authorization": f"Bearer {key}",
+                                          "User-Agent": "Mozilla/5.0 (listing-map)"}, method="POST")
+    with urllib.request.urlopen(req, timeout=30) as r:
+        hits = json.load(r).get("hits")
+    if not hits:
+        raise RuntimeError("liv residential: the search index returned no listings")
+    bbox, listings, outside, skipped = get_bbox(), {}, 0, 0
+    for h in hits:
+        city, price, rooms = h.get("city") or "", h.get("price"), h.get("rooms") or 0
+        if (city.lower() != FILTER["city"].lower() or rooms < MIN_ROOMS or not price
+                or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
+            skipped += 1
+            continue
+        try:
+            lat, lng = float(h["lat"]), float(h["lng"])
+        except (KeyError, TypeError, ValueError):
+            lat, lng = geocode(h.get("postal_code"), h.get("house_number"))
+        if not in_bbox(lat, lng, bbox):
+            outside += 1
+        # "August Allebéplein 107  1062AB Amsterdam" / "Joris Ivensplein 80, Amsterdam" -> the street part
+        street = re.sub(r"[,\s]+(\d{4}\s?[A-Z]{2}\s+)?" + re.escape(city) + r"\s*$", "", h["address"])
+        avail = h.get("available_at")   # midnight Dutch time in UTC: "2026-11-30T23:00:00.000000Z" = 1 December
+        link = f"{LIV_LIST}/{h['city_slug']}/{h['area_slug']}/{h['slug']}"
+        woning_id = f"liv-{h['id']}"
+        listings[woning_id] = {
+            "woning_id": woning_id,
+            "address": f"{street}, {city}",
+            "price": price,
+            "service_charges": None,   # only on the listing page
+            "rooms": rooms,
+            "surface": h.get("surface") or None,
+            "status": "option" if h.get("status") in LIV_OPTION else "available",
+            "available": ((datetime.strptime(avail[:19], "%Y-%m-%dT%H:%M:%S") + timedelta(hours=2)).strftime("%Y-%m-%d")
+                          if avail else None),
+            "link": link,
+            "react_link": link,   # "Bezichtiging aanvragen" on the listing page, no login
+            "image": h.get("card_cover_url"),
+            "lat": lat,
+            "lng": lng,
+        }
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
+
+def scrape_vhb():
+    """Verhuurtbeter.nl: every listing is a card on /aanbod (the filters run in the browser), with its
+    coordinates, so one GET is enough."""
+    page = get_text(VHB_LIST)
+    cards = re.split(r'(?=<div class="[^"]*\bobject-item\b)', page)[1:]
+    if 'id="objectItems"' not in page or not cards:
+        raise RuntimeError("verhuurtbeter: listing cards not found, the page layout changed")
+    bbox, listings, outside, skipped, parsed = get_bbox(), {}, 0, 0, 0
+    for card in cards:
+        field = lambda pattern: _strip((re.search(pattern, card, re.S) or [None, ""])[1])
+        oid, url, cents = field(r'data-object-id="(\d+)"'), field(r'data-url="([^"]+)"'), field(r'data-price="(\d+)"')
+        city = field(r'class="filter-plaats">(.*?)</div>')
+        if not (oid and url and city):
+            continue
+        parsed += 1
+        price = round(int(cents) / 100) if cents else None
+        rooms = _int(field(r'f-rooms">(.*?)</li>')) or 0       # "3 Kamers"
+        if (city.lower() != FILTER["city"].lower() or rooms < MIN_ROOMS or not price
+                or not (FILTER["priceRental"]["min"] <= price <= FILTER["priceRental"]["max"])):
+            skipped += 1
+            continue
+        try:
+            lat, lng = float(field(r'class="filter-lat">(.*?)</div>')), float(field(r'class="filter-lng">(.*?)</div>'))
+        except ValueError:
+            lat = lng = None
+        if not in_bbox(lat, lng, bbox):
+            outside += 1
+        image = re.search(r'<img[^>]*\bsrc="([^"]+)"', card)
+        woning_id = "vhb-" + oid
+        listings[woning_id] = {
+            "woning_id": woning_id,
+            "address": field(r'class="filter-adres">(.*?)</div>') + ", " + city,
+            "price": price,
+            "service_charges": None,   # only on the listing page
+            "rooms": rooms,
+            "surface": _int(field(r'f-surface">(.*?)</li>')),   # "71,08 m²"
+            "status": "option" if "object-onder-optie" in card else "available",
+            "available": _nmg_date(field(r'f-available">(.*?)</li>')),   # "8 januari 2027" / "Per direct"
+            "link": urllib.parse.urljoin(VHB_BASE, url),
+            "react_link": urllib.parse.urljoin(VHB_BASE, url),
+            "image": urllib.parse.urljoin(VHB_BASE, image.group(1)) if image else None,
+            "lat": lat,
+            "lng": lng,
+            "reactions": _int(field(r'class="interesse-count">(.*?)</span>')),   # "Getoonde interesse"
+        }
+    if not parsed:
+        raise RuntimeError("verhuurtbeter: no card could be read, the page layout changed")
+    print(f"  {len(listings)} matching ({len(listings) - outside} inside the box, {outside} outside), "
+          f"{skipped} skipped by the filters")
+    return list(listings.values())
+
+
 # ---------------------------------------------------------------- session cookies (all sites, one file)
 # The logged-in sessions (Van der Linden IDD account, mijndak) share one cookie jar, saved in cookies.txt
 # (chmod 600, only on the Pi). The old per-site files are taken over once and then removed.
@@ -1295,7 +1430,8 @@ SCRAPERS = {"vbt": ("vbtverhuurmakelaars.nl", scrape_vbt), "vdl": ("vanderlinden
             "nmg": ("nmgwonen.nl", scrape_nmg), "ikw": ("ikwilhuren.nu", scrape_ikw),
             "md": ("amsterdam.mijndak.nl", scrape_md), "ves": ("vesteda.com", scrape_ves),
             "bpd": ("hurenbij.bpdwoningfonds.nl", scrape_bpd), "bou": ("wonenbijbouwinvest.nl", scrape_bou),
-            "nia": ("nieuwbouw-in-amsterdam.nl", scrape_nia), "hei": ("heimstaden.com", scrape_hei)}
+            "nia": ("nieuwbouw-in-amsterdam.nl", scrape_nia), "hei": ("heimstaden.com", scrape_hei),
+            "liv": ("livresidential.nl", scrape_liv), "vhb": ("verhuurtbeter.nl", scrape_vhb)}
 
 
 def store(source, listings):
@@ -1377,7 +1513,8 @@ def run_scrape():
 TELEGRAM_API = "https://api.telegram.org/bot{}/{}"
 SOURCE_NAMES = {"vbt": "vb&t", "vdl": "Van der Linden", "nmg": "NMG Wonen", "ikw": "ikwilhuren.nu",
                 "md": "mijndak", "ves": "Vesteda", "bpd": "BPD Woningfonds",
-                "bou": "Bouwinvest", "nia": "Nieuwbouw Amsterdam", "hei": "Heimstaden"}
+                "bou": "Bouwinvest", "nia": "Nieuwbouw Amsterdam", "hei": "Heimstaden",
+                "liv": "LIV residential", "vhb": "Verhuurtbeter.nl"}
 signal_lock = threading.Lock()
 telegram_lock = threading.Lock()
 

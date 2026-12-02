@@ -1,7 +1,7 @@
 # Huis tools
 
 Rental listings tracker for Amsterdam: scrapes vb&t Verhuurmakelaars, Makelaardij Van der Linden, NMG Wonen,
-ikwilhuren.nu, mijndak (Regio Amsterdam), Vesteda, BPD Woningfonds, Bouwinvest and Heimstaden, plus the new-build
+ikwilhuren.nu, mijndak (Regio Amsterdam), Vesteda, BPD Woningfonds, Bouwinvest, Heimstaden, LIV residential and Verhuurtbeter.nl, plus the new-build
 rental projects of nieuwbouw-in-amsterdam.nl, keeps every listing in `listings.db`, and shows them on a map, **Amscanner** (`vbt_map.py` + `map.html`).
 
 ## The map
@@ -10,14 +10,14 @@ rental projects of nieuwbouw-in-amsterdam.nl, keeps every listing in `listings.d
 - Sort by discovery date (newest / oldest first), price, rooms or m². Filter on website (chips, multi-select,
   double-click a chip to show only that one), "Only new" and "Hide reacted". Filters are remembered per browser.
 - Pin colour = website: vb&t dark blue, Van der Linden orange, NMG Wonen purple, ikwilhuren.nu light blue,
-  Vesteda green, BPD Woningfonds brown, Bouwinvest mint, Heimstaden hot pink, new-build projects lime, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
+  Vesteda green, BPD Woningfonds brown, Bouwinvest mint, Heimstaden hot pink, LIV residential dark cyan, Verhuurtbeter.nl burgundy, new-build projects lime, mijndak gold (social housing) or white (middenhuur / vrije sector). Reacted listings are gray, new ones
   have a red ring, rented ones are struck through, "onder optie" has a dashed border, outside the box is faded.
 - The stats bar counts what is shown ("12 reacted": still listed, inside the box, passing the filters) and
   "N reacted in total": every listing ever reacted to on any website, also the ones that are no longer listed
   (they stay in `listings.db` with `active=0`; the tooltip says how many).
 - New-build projects (Nieuwbouw Amsterdam) are one pin per project with a price range ("€1.600+" on the pin), the
   number of rental homes and a badge: "inschrijving open" (you can sign up now) or "binnenkort" (dotted pin).
-- Cards show how many people reacted ("16 reacties", vb&t, BPD Woningfonds, Bouwinvest and mijndak) and, for mijndak, our queue position
+- Cards show how many people reacted ("16 reacties", vb&t, BPD Woningfonds, Bouwinvest, Verhuurtbeter.nl and mijndak) and, for mijndak, our queue position
   ("positie 404 / 467" = our place / reactions). Sort "Fewest reactions" puts listings without a count last.
   The other websites show neither, not even logged in (Van der Linden and NMG use the same EyeMove dossier as
   vb&t, which lists the homes we reacted to without a position).
@@ -226,6 +226,32 @@ are taken over and removed the first time a session is saved.
   `__data-rooms` (rooms), `__data-size`, `__availability` ("Beschikbaar Direct" or a date). Only listings for rent
   are shown, so all are `available`. Any property type is kept. Few listings (1 in the whole country on 2026-11-26).
 - Requesting a viewing needs a Heimstaden account, so the map links to the listing.
+
+## LIV residential
+
+- The search page (`livresidential.nl/huurwoningen`) is a Vue app on a Meilisearch index. Its host, index name and
+  public browser key are attributes of `<property-listing>` in the HTML, read again on every scrape. One
+  `POST <host>/indexes/<index>/search` with `{"q": "", "limit": 1000}` returns **every** Dutch listing (60 on
+  2026-12-02), filtered locally. Ids are stored as `liv-<id>`.
+- `price` excludes service charges (`price_excl`); those are only on the listing page, so left empty. `rooms` is the
+  number of rooms. Any property type is kept. `available_at` is midnight Dutch time in UTC.
+- `status`: `option`, `contract` and `delivery` → option (the site shows "Onder optie" for all three), otherwise
+  (`Leasable`) → available. No rented homes were in the index on 2026-12-02 (only `Leasable` and `option`).
+- Most listings have no `lat` / `lng`. `geocode()` then looks up postcode + house number with PDOK (Kadaster's free
+  geocoder, no key), once per address per server run; the location is the building's, good enough for the box.
+- Requesting a viewing is a HubSpot form on the listing page, without a login, so the map links to the listing.
+
+## Verhuurtbeter.nl
+
+- `verhuurtbeter.nl/aanbod` renders **every** listing (51 on 2026-12-02, nearly all in Amsterdam) as an `object-item`
+  card; the filters hide cards in the browser. Each card has coordinates (`filter-lat` / `filter-lng`), so one GET is
+  enough. Ids are stored as `vhb-<data-object-id>`.
+- Price is `data-price` in cents, rounded to euros (the bare rent); service charges are only on the listing page, so
+  left empty. `N Kamers` is the number of rooms. "8 januari 2027" → date, "Per direct" → none. Any property type is kept.
+- Cards with `object-onder-optie` ("Deze woning is onder optie") → option (no date or count), the rest → available.
+  "Getoonde interesse" (the number next to the heart) is stored in `reactions`.
+- Requesting a home ("Deze woning wil ik huren") goes through an account on wonen.verhuurtbeter.nl, so the map links
+  to the listing.
 
 ## Nieuwbouw Amsterdam (new-build projects)
 
